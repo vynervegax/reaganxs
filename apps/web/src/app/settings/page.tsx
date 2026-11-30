@@ -1,3 +1,5 @@
+//settings
+
 'use client';
 
 import { useEffect, useState } from 'react';
@@ -65,18 +67,21 @@ export default function SettingsPage() {
   };
 
   useEffect(() => {
-    // Detect if already running as installed standalone PWA
     const standalone =
       window.matchMedia('(display-mode: standalone)').matches ||
       (window.navigator as any).standalone === true;
     setIsStandalone(standalone);
 
-    // Capture the install prompt
     const handler = (e: Event) => {
       e.preventDefault();
       setDeferredPrompt(e);
     };
     window.addEventListener('beforeinstallprompt', handler);
+
+    // Register service worker so the install prompt can fire
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    }
 
     return () => window.removeEventListener('beforeinstallprompt', handler);
   }, []);
@@ -202,16 +207,21 @@ export default function SettingsPage() {
   };
 
   const installPwa = async () => {
-    if (!deferredPrompt) {
-      setMessage('Install prompt not available. Use your browser menu → Install app / Add to Home Screen.');
+    if (deferredPrompt) {
+      deferredPrompt.prompt();
+      const { outcome } = await deferredPrompt.userChoice;
+      if (outcome === 'accepted') {
+        setMessage('ReaganXS Desktop (PWA) installed. It will open in its own window.');
+      }
+      setDeferredPrompt(null);
       return;
     }
-    deferredPrompt.prompt();
-    const { outcome } = await deferredPrompt.userChoice;
-    if (outcome === 'accepted') {
-      setMessage('ReaganXS Desktop (PWA) installed. It will open in its own window.');
-    }
-    setDeferredPrompt(null);
+
+    setMessage(
+      'Native install prompt not available yet. Use the browser menu:\n' +
+      '• Chrome/Edge: look for the install icon in the address bar, or menu → Install ReaganXS\n' +
+      '• Safari: Share → Add to Dock'
+    );
   };
 
   const logout = () => {
@@ -349,7 +359,6 @@ export default function SettingsPage() {
 
         {isPremium && (
           <>
-            {/* Standalone PWA Desktop */}
             <div className="rounded-3xl border border-white/10 bg-white/5 p-6 space-y-4">
               <h2 className="text-xl font-semibold">Install Standalone Desktop App (PWA)</h2>
               <p className="text-sm text-white/60">
@@ -361,10 +370,9 @@ export default function SettingsPage() {
                 <button
                   type="button"
                   onClick={installPwa}
-                  disabled={!deferredPrompt}
-                  className="px-6 py-3 rounded-2xl font-semibold text-black bg-gradient-to-r from-[#f97316] to-[#c084fc] disabled:opacity-50"
+                  className="px-6 py-3 rounded-2xl font-semibold text-black bg-gradient-to-r from-[#f97316] to-[#c084fc]"
                 >
-                  {deferredPrompt ? 'Install ReaganXS Desktop (PWA)' : 'Install available via browser menu'}
+                  {deferredPrompt ? 'Install ReaganXS Desktop (PWA)' : 'Install Desktop App'}
                 </button>
               )}
               <p className="text-xs text-white/40">
@@ -372,7 +380,6 @@ export default function SettingsPage() {
               </p>
             </div>
 
-            {/* Existing Tauri installers */}
             <div id="desktop" className="rounded-3xl border border-white/10 bg-white/5 p-6 space-y-4">
               <h2 className="text-xl font-semibold">Download ReaganXS Desktop (Tauri)</h2>
               <p className="text-sm text-white/60">
@@ -395,7 +402,7 @@ export default function SettingsPage() {
         )}
 
         {message && (
-          <div className="text-sm text-emerald-300 bg-emerald-900/20 border border-emerald-700/40 rounded-2xl p-4">
+          <div className="text-sm text-emerald-300 bg-emerald-900/20 border border-emerald-700/40 rounded-2xl p-4 whitespace-pre-line">
             {message}
           </div>
         )}

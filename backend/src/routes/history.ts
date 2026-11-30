@@ -52,10 +52,10 @@ router.get('/', authenticate, async (req: AuthedRequest, res: Response) => {
 
 router.get('/demo', async (_req, res) => {
   try {
-    const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
     const jobs = await ProcessingJob.find({
       userId: null,
-      createdAt: { $gte: thirtyDaysAgo },
+      createdAt: { $gte: twentyFourHoursAgo },
     })
       .sort({ createdAt: -1 })
       .limit(50)

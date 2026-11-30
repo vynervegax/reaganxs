@@ -273,7 +273,8 @@ export default function HistoryPage() {
                 !!item.status && IN_PROGRESS.has(item.status);
               const isExpanded = expandedId === item._id;
               const canShowCard =
-                item.status === 'completed' || (!item.status && !!downloadUrl);
+                (item.status === 'completed' || (!item.status && !!downloadUrl)) &&
+                item.tier !== 'demo';
               const canRetry =
                 item.status === 'failed' && Boolean(item.compressedKey);
 
@@ -316,9 +317,22 @@ export default function HistoryPage() {
 
                     <div className="flex flex-wrap items-center gap-3">
                       {expired ? (
-                        <span className="text-red-400 text-sm font-medium px-4 py-2 bg-red-500/10 rounded-xl">
-                          Expired
-                        </span>
+                        <>
+                          <span className="text-red-400 text-sm font-medium px-4 py-2 bg-red-500/10 rounded-xl">
+                            Expired
+                          </span>
+                          {canShowCard && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedId(isExpanded ? null : item._id)
+                              }
+                              className="px-4 py-2.5 rounded-2xl border border-white/15 bg-white/5 hover:bg-white/10 text-sm transition"
+                            >
+                              {isExpanded ? 'Hide card' : 'Savings card'}
+                            </button>
+                          )}
+                        </>
                       ) : isProcessing ? (
                         <>
                           <span className="text-[#c084fc] text-sm px-4 py-2 bg-[#c084fc]/10 rounded-xl">

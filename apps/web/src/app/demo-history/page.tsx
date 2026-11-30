@@ -29,7 +29,14 @@ export default function DemoHistoryPage() {
   const loadDemoHistory = async () => {
     try {
       const data = await api.getDemoHistory();
-      setHistory(Array.isArray(data) ? data : data.jobs || data.history || []);
+      const raw = Array.isArray(data) ? data : data.jobs || data.history || [];
+      // Extra safety: only last 24 hours
+      const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+      const filtered = raw.filter((item: DemoHistoryItem) => {
+        const t = new Date(item.createdAt).getTime();
+        return Number.isFinite(t) && t >= cutoff;
+      });
+      setHistory(filtered);
     } catch (err: any) {
       console.error(err);
       setError(err.message || 'Failed to load demo history');
@@ -57,7 +64,7 @@ export default function DemoHistoryPage() {
           <div>
             <h1 className="text-4xl font-bold">Demo History</h1>
             <p className="text-gray-400 mt-1">
-              Public proof of traction • Last 30 days
+              Public proof of traction • Last 24 hours
             </p>
           </div>
           <Link
@@ -77,7 +84,7 @@ export default function DemoHistoryPage() {
         {history.length === 0 ? (
           <div className="text-center py-24 bg-white/5 border border-white/10 rounded-3xl">
             <p className="text-xl text-gray-400 mb-2">
-              No demo videos processed yet
+              No demo videos in the last 24 hours
             </p>
             <p className="text-gray-500">Be the first to try the demo!</p>
           </div>
