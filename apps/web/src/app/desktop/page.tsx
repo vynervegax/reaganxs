@@ -8,36 +8,27 @@ import { restoreImage } from '@/lib/restore';
 
 type ModelOption = 'real-web-photo-rgt-s' | 'bhi' | 'dat2';
 
-export default function DesktopPWAPage() {
+export default function DesktopApp() {
   const router = useRouter();
-  const [isStandalone, setIsStandalone] = useState<boolean | null>(null);
+  const [ready, setReady] = useState(false);
   const [isPremium, setIsPremium] = useState(false);
-  const [checking, setChecking] = useState(true);
-  const [selectedModel, setSelectedModel] = useState<ModelOption>('real-web-photo-rgt-s');
+  const [model, setModel] = useState<ModelOption>('real-web-photo-rgt-s');
   const [file, setFile] = useState<File | null>(null);
-  const [processing, setProcessing] = useState(false);
-  const [result, setResult] = useState<string | null>(null);
-  const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  const [resultUrl, setResultUrl] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     const standalone =
       window.matchMedia('(display-mode: standalone)').matches ||
       (navigator as any).standalone === true;
 
-    setIsStandalone(standalone);
-
     if (!standalone) {
       router.replace('/process');
       return;
     }
 
-    const handler = (e: Event) => {
-      e.preventDefault();
-      setDeferredPrompt(e);
-    };
-    window.addEventListener('beforeinstallprompt', handler);
-
-    const checkPremium = async () => {
+    const check = async () => {
       try {
         const token = localStorage.getItem('token');
         if (!token) {
@@ -53,159 +44,136 @@ export default function DesktopPWAPage() {
       } catch {
         setIsPremium(false);
       } finally {
-        setChecking(false);
+        setReady(true);
       }
     };
-    checkPremium();
-
-    return () => window.removeEventListener('beforeinstallprompt', handler);
+    check();
   }, [router]);
 
-  const handleInstall = async () => {
-    if (!deferredPrompt) return;
-    deferredPrompt.prompt();
-    await deferredPrompt.userChoice;
-    setDeferredPrompt(null);
-  };
-
-  const handleFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const onFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
-    if (f) {
-      setFile(f);
-      setResult(null);
-    }
+    setFile(f || null);
+    setResultUrl(null);
+    setError(null);
   };
 
-  const handleProcess = async () => {
+  const process = async () => {
     if (!file || !isPremium) return;
-    setProcessing(true);
-    setResult(null);
+    setBusy(true);
+    setError(null);
+    setResultUrl(null);
 
     try {
       const isImage = file.type.startsWith('image/');
-
-      if (isImage) {
-        const restored = await restoreImage(file, selectedModel as any);
-        setResult(URL.createObjectURL(restored));
-      } else {
-        alert('Video processing uses the cloud pipeline. Drop an image for on-device BHI / DAT2.');
+      if (!isImage) {
+        setError('Desktop PWA currently supports images for on-device models. Use the web Process page for video.');
+        return;
       }
-    } catch (err) {
-      console.error(err);
-      alert('Processing failed');
+
+      const blob = await restoreImage(file, model as any);
+      setResultUrl(URL.createObjectURL(blob));
+    } catch (err: any) {
+      setError(err?.message || 'Processing failed');
     } finally {
-      setProcessing(false);
+      setBusy(false);
     }
   };
 
-  if (isStandalone === null || checking) {
+  if (!ready) {
     return (
-      <div className="h-screen bg-[#1c140f] text-white flex items-center justify-center">
-        <p className="text-white/50 text-sm">Loading Desktop…</p>
-      </div>
-    );
-  }
-
-  if (!isStandalone) return null;
-
-  // Premium gate — non-premium never sees the workspace
-  if (!isPremium) {
-    return (
-      <div className="h-screen bg-[#1c140f] text-white flex flex-col items-center justify-center gap-4">
-        <p className="text-sm">Premium required for the Desktop app.</p>
-        <button
-          onClick={() => router.push('/login')}
-          className="rounded-xl bg-white px-4 py-2 text-sm font-medium text-black"
-        >
-          Log in
-        </button>
-        <button
-          onClick={() => router.push('/settings')}
-          className="rounded-xl border border-white/20 px-4 py-2 text-sm"
-        >
-          Upgrade
-        </button>
+      <div className="h-screen w-screen bg-[#0f0d0c] text-white flex items-center justify-center text-sm">
+        Loading ReaganXS Desktop…
       </div>
     );
   }
 
   return (
-    <div className="h-screen flex flex-col bg-[#1c140f] text-white overflow-hidden">
-      <header className="h-10 shrink-0 flex items-center justify-between px-4 border-b border-white/10 text-xs">
-        <span className="font-medium tracking-tight">
-          Reagan<span className="text-[#c084fc]">XS</span>
-        </span>
-        <div className="flex items-center gap-3">
-          <span className="text-white/40">Desktop</span>
-          <span className="px-2 py-0.5 rounded-full text-[10px] bg-emerald-900/50 text-emerald-300">
-            PREMIUM
-          </span>
+    <div className="h-screen w-screen bg-[#0f0d0c] text-white flex flex-col select-none">
+      {/* Title bar */}
+      <header className="h-11 flex items-center px-4 border-b border-white/10 bg-[#161311] shrink-0">
+        <div className="flex items-center gap-2">
+          <div className="w-2 h-2 rounded-full bg-[#c084fc]" />
+          <span className="text-sm font-medium tracking-tight">ReaganXS Desktop</span>
+        </div>
+        <div className="ml-auto text-xs text-white/40">
+          {isPremium ? 'Premium' : 'Free'}
         </div>
       </header>
 
-      <main className="flex-1 flex flex-col p-6 gap-5 max-w-xl mx-auto w-full">
-        {deferredPrompt && (
-          <button
-            onClick={handleInstall}
-            className="w-full rounded-xl border border-white/15 py-2 text-xs hover:bg-white/5"
-          >
-            Install as Desktop App
-          </button>
-        )}
+      {/* Main one-pager */}
+      <main className="flex-1 flex items-center justify-center p-8">
+        <div className="w-full max-w-md">
+          {!isPremium ? (
+            <div className="text-center space-y-4">
+              <p className="text-sm text-white/60">Premium required for on-device models</p>
+              <button
+                onClick={() => router.push('/settings')}
+                className="px-5 py-2.5 rounded-lg bg-white text-black text-sm font-medium"
+              >
+                Upgrade
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-6">
+              <div>
+                <label className="block text-xs text-white/50 mb-1.5">Model</label>
+                <select
+                  value={model}
+                  onChange={(e) => setModel(e.target.value as ModelOption)}
+                  className="w-full bg-[#1c1816] border border-white/10 rounded-lg px-3 py-2.5 text-sm outline-none focus:border-[#c084fc]/50"
+                >
+                  <option value="real-web-photo-rgt-s">RGT-S — Fast</option>
+                  <option value="bhi">BHI — Higher Quality</option>
+                  <option value="dat2">DAT2 — Maximum</option>
+                </select>
+              </div>
 
-        <div>
-          <label className="mb-1.5 block text-xs font-medium text-white/70">
-            Model
-          </label>
-          <select
-            value={selectedModel}
-            onChange={(e) => setSelectedModel(e.target.value as ModelOption)}
-            className="w-full rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-sm"
-          >
-            <option value="real-web-photo-rgt-s">RGT-S · Fast</option>
-            <option value="bhi">BHI · Higher quality</option>
-            <option value="dat2">DAT2 · Maximum</option>
-          </select>
+              <div>
+                <label className="block text-xs text-white/50 mb-1.5">Image</label>
+                <label className="flex flex-col items-center justify-center w-full h-32 border border-dashed border-white/15 rounded-xl bg-[#1c1816]/50 hover:bg-[#1c1816] cursor-pointer transition">
+                  <span className="text-sm text-white/60">
+                    {file ? file.name : 'Drop or click to choose'}
+                  </span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={onFile}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+
+              <button
+                onClick={process}
+                disabled={!file || busy}
+                className="w-full py-3 rounded-lg bg-gradient-to-r from-[#f97316] to-[#c084fc] text-black text-sm font-semibold disabled:opacity-40"
+              >
+                {busy ? 'Processing…' : 'Process'}
+              </button>
+
+              {error && (
+                <p className="text-xs text-red-400 text-center">{error}</p>
+              )}
+
+              {resultUrl && (
+                <div className="pt-2 text-center">
+                  <a
+                    href={resultUrl}
+                    download
+                    className="inline-flex px-4 py-2 rounded-lg border border-white/15 text-sm hover:bg-white/5"
+                  >
+                    Download result
+                  </a>
+                </div>
+              )}
+            </div>
+          )}
         </div>
-
-        <div>
-          <label className="mb-1.5 block text-xs font-medium text-white/70">
-            Image
-          </label>
-          <label className="flex flex-col items-center justify-center h-32 rounded-2xl border border-dashed border-white/15 bg-white/[0.03] hover:bg-white/[0.06] cursor-pointer transition">
-            <span className="text-sm text-white/60">
-              {file ? file.name : 'Drop image or click to choose'}
-            </span>
-            <input
-              type="file"
-              accept="image/*"
-              onChange={handleFile}
-              className="hidden"
-            />
-          </label>
-        </div>
-
-        <button
-          onClick={handleProcess}
-          disabled={!file || processing}
-          className="w-full rounded-xl bg-gradient-to-r from-[#f97316] to-[#c084fc] py-2.5 text-sm font-semibold text-black disabled:opacity-40"
-        >
-          {processing ? 'Processing…' : 'Process'}
-        </button>
-
-        {result && (
-          <div className="mt-2 flex flex-col gap-2">
-            <p className="text-xs text-emerald-400">Ready</p>
-            <a
-              href={result}
-              download
-              className="inline-flex justify-center rounded-xl bg-white/10 hover:bg-white/15 py-2 text-sm"
-            >
-              Download
-            </a>
-          </div>
-        )}
       </main>
+
+      <footer className="h-8 flex items-center justify-center text-[10px] text-white/25 border-t border-white/5">
+        compress first · restore selectively
+      </footer>
     </div>
   );
 }
