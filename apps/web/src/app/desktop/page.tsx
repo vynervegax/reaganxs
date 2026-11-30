@@ -88,7 +88,7 @@ export default function DesktopPWAPage() {
         const restored = await restoreImage(file, selectedModel as any);
         setResult(URL.createObjectURL(restored));
       } else {
-        alert('Video processing still uses the cloud pipeline. Drop an image for on-device BHI / DAT2.');
+        alert('Video processing uses the cloud pipeline. Drop an image for on-device BHI / DAT2.');
       }
     } catch (err) {
       console.error(err);
@@ -108,28 +108,41 @@ export default function DesktopPWAPage() {
 
   if (!isStandalone) return null;
 
+  // Premium gate — non-premium never sees the workspace
+  if (!isPremium) {
+    return (
+      <div className="h-screen bg-[#1c140f] text-white flex flex-col items-center justify-center gap-4">
+        <p className="text-sm">Premium required for the Desktop app.</p>
+        <button
+          onClick={() => router.push('/login')}
+          className="rounded-xl bg-white px-4 py-2 text-sm font-medium text-black"
+        >
+          Log in
+        </button>
+        <button
+          onClick={() => router.push('/settings')}
+          className="rounded-xl border border-white/20 px-4 py-2 text-sm"
+        >
+          Upgrade
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div className="h-screen flex flex-col bg-[#1c140f] text-white overflow-hidden">
-      {/* Thin desktop title bar */}
       <header className="h-10 shrink-0 flex items-center justify-between px-4 border-b border-white/10 text-xs">
         <span className="font-medium tracking-tight">
           Reagan<span className="text-[#c084fc]">XS</span>
         </span>
         <div className="flex items-center gap-3">
           <span className="text-white/40">Desktop</span>
-          <span
-            className={`px-2 py-0.5 rounded-full text-[10px] ${
-              isPremium
-                ? 'bg-emerald-900/50 text-emerald-300'
-                : 'bg-white/10 text-white/50'
-            }`}
-          >
-            {isPremium ? 'PREMIUM' : 'FREE'}
+          <span className="px-2 py-0.5 rounded-full text-[10px] bg-emerald-900/50 text-emerald-300">
+            PREMIUM
           </span>
         </div>
       </header>
 
-      {/* Single focused workspace */}
       <main className="flex-1 flex flex-col p-6 gap-5 max-w-xl mx-auto w-full">
         {deferredPrompt && (
           <button
@@ -140,71 +153,57 @@ export default function DesktopPWAPage() {
           </button>
         )}
 
-        {!isPremium ? (
-          <div className="rounded-2xl border border-amber-800/40 bg-amber-950/20 p-5 text-center text-sm">
-            <p className="mb-3">Premium required for BHI and DAT2.</p>
-            <button
-              onClick={() => router.push('/settings')}
-              className="rounded-xl bg-white px-4 py-2 text-xs font-medium text-black"
+        <div>
+          <label className="mb-1.5 block text-xs font-medium text-white/70">
+            Model
+          </label>
+          <select
+            value={selectedModel}
+            onChange={(e) => setSelectedModel(e.target.value as ModelOption)}
+            className="w-full rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-sm"
+          >
+            <option value="real-web-photo-rgt-s">RGT-S · Fast</option>
+            <option value="bhi">BHI · Higher quality</option>
+            <option value="dat2">DAT2 · Maximum</option>
+          </select>
+        </div>
+
+        <div>
+          <label className="mb-1.5 block text-xs font-medium text-white/70">
+            Image
+          </label>
+          <label className="flex flex-col items-center justify-center h-32 rounded-2xl border border-dashed border-white/15 bg-white/[0.03] hover:bg-white/[0.06] cursor-pointer transition">
+            <span className="text-sm text-white/60">
+              {file ? file.name : 'Drop image or click to choose'}
+            </span>
+            <input
+              type="file"
+              accept="image/*"
+              onChange={handleFile}
+              className="hidden"
+            />
+          </label>
+        </div>
+
+        <button
+          onClick={handleProcess}
+          disabled={!file || processing}
+          className="w-full rounded-xl bg-gradient-to-r from-[#f97316] to-[#c084fc] py-2.5 text-sm font-semibold text-black disabled:opacity-40"
+        >
+          {processing ? 'Processing…' : 'Process'}
+        </button>
+
+        {result && (
+          <div className="mt-2 flex flex-col gap-2">
+            <p className="text-xs text-emerald-400">Ready</p>
+            <a
+              href={result}
+              download
+              className="inline-flex justify-center rounded-xl bg-white/10 hover:bg-white/15 py-2 text-sm"
             >
-              Upgrade
-            </button>
+              Download
+            </a>
           </div>
-        ) : (
-          <>
-            <div>
-              <label className="mb-1.5 block text-xs font-medium text-white/70">
-                Model
-              </label>
-              <select
-                value={selectedModel}
-                onChange={(e) => setSelectedModel(e.target.value as ModelOption)}
-                className="w-full rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-sm"
-              >
-                <option value="real-web-photo-rgt-s">RGT-S · Fast</option>
-                <option value="bhi">BHI · Higher quality</option>
-                <option value="dat2">DAT2 · Maximum</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="mb-1.5 block text-xs font-medium text-white/70">
-                Image
-              </label>
-              <label className="flex flex-col items-center justify-center h-32 rounded-2xl border border-dashed border-white/15 bg-white/[0.03] hover:bg-white/[0.06] cursor-pointer transition">
-                <span className="text-sm text-white/60">
-                  {file ? file.name : 'Drop image or click to choose'}
-                </span>
-                <input
-                  type="file"
-                  accept="image/*"
-                  onChange={handleFile}
-                  className="hidden"
-                />
-              </label>
-            </div>
-
-            <button
-              onClick={handleProcess}
-              disabled={!file || processing}
-              className="w-full rounded-xl bg-gradient-to-r from-[#f97316] to-[#c084fc] py-2.5 text-sm font-semibold text-black disabled:opacity-40"
-            >
-              {processing ? 'Processing…' : 'Process'}
-            </button>
-
-            {result && (
-              <div className="mt-2 flex flex-col gap-2">
-                <p className="text-xs text-emerald-400">Ready</p>
-                <a
-                  href={result}
-                  download
-                  className="inline-flex justify-center rounded-xl bg-white/10 hover:bg-white/15 py-2 text-sm"
-                >
-                  Download
-                </a>
-              </div>
-            )}
-          </>
         )}
       </main>
     </div>

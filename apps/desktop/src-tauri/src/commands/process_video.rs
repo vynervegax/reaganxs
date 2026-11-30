@@ -94,31 +94,11 @@ fn compress_video(input: &Path, work_dir: &Path) -> Result<(PathBuf, String), St
     let input_str = input.to_str().ok_or("Invalid input path")?;
 
     let av1_args = [
-        "-hide_banner",
-        "-y",
-        "-i",
-        input_str,
-        "-map",
-        "0:v:0",
-        "-map",
-        "0:a:0?",
-        "-c:v",
-        "libsvtav1",
-        "-preset",
-        "8",
-        "-crf",
-        "28",
-        "-c:a",
-        "libopus",
-        "-b:a",
-        "96k",
-        "-ac",
-        "2",
-        "-ar",
-        "48000",
-        "-movflags",
-        "+faststart",
-        "-sn",
+        "-hide_banner", "-y", "-i", input_str,
+        "-map", "0:v:0", "-map", "0:a:0?",
+        "-c:v", "libsvtav1", "-preset", "8", "-crf", "28",
+        "-c:a", "libopus", "-b:a", "96k", "-ac", "2", "-ar", "48000",
+        "-movflags", "+faststart", "-sn",
         av1_out.to_str().unwrap(),
     ];
 
@@ -127,39 +107,15 @@ fn compress_video(input: &Path, work_dir: &Path) -> Result<(PathBuf, String), St
             return Ok((av1_out, "libsvtav1".to_string()));
         }
         Ok(()) => println!("[compress] AV1 empty → VP9"),
-        Err(e) => println!(
-            "[compress] AV1 failed → VP9: {}",
-            e.chars().take(400).collect::<String>()
-        ),
+        Err(e) => println!("[compress] AV1 failed → VP9: {}", e.chars().take(400).collect::<String>()),
     }
 
     let vp9_args = [
-        "-hide_banner",
-        "-y",
-        "-i",
-        input_str,
-        "-map",
-        "0:v:0",
-        "-map",
-        "0:a:0?",
-        "-c:v",
-        "libvpx-vp9",
-        "-crf",
-        "28",
-        "-b:v",
-        "0",
-        "-row-mt",
-        "1",
-        "-cpu-used",
-        "5",
-        "-c:a",
-        "libopus",
-        "-b:a",
-        "96k",
-        "-ac",
-        "2",
-        "-ar",
-        "48000",
+        "-hide_banner", "-y", "-i", input_str,
+        "-map", "0:v:0", "-map", "0:a:0?",
+        "-c:v", "libvpx-vp9", "-crf", "28", "-b:v", "0",
+        "-row-mt", "1", "-cpu-used", "5",
+        "-c:a", "libopus", "-b:a", "96k", "-ac", "2", "-ar", "48000",
         "-sn",
         vp9_out.to_str().unwrap(),
     ];
@@ -224,16 +180,10 @@ fn restore_image(
     if !allow_real_model {
         stages.push("restore:skipped_premium_required".into());
         let out = work_dir.join(format!("{stem}_compressed.jpg"));
-        // simple recompress
         let _ = Command::new("ffmpeg")
             .args([
-                "-hide_banner",
-                "-y",
-                "-i",
-                input.to_str().unwrap(),
-                "-q:v",
-                "5",
-                out.to_str().unwrap(),
+                "-hide_banner", "-y", "-i", input.to_str().unwrap(),
+                "-q:v", "5", out.to_str().unwrap(),
             ])
             .status();
         return Ok((
@@ -319,10 +269,7 @@ fn partial_restore(
         return (
             false,
             "compression-only".into(),
-            Some(
-                "Real restoration models require Premium on Desktop. Compression completed."
-                    .into(),
-            ),
+            Some("Real restoration models require Premium on Desktop. Compression completed.".into()),
             stages,
         );
     }
@@ -354,9 +301,7 @@ fn partial_restore(
         return (
             false,
             "compression-only".into(),
-            Some(format!(
-                "Savings {savings:.1}% below 15% threshold (compress-first rule)."
-            )),
+            Some(format!("Savings {savings:.1}% below 15% threshold (compress-first rule).")),
             stages,
         );
     }
@@ -368,14 +313,9 @@ fn partial_restore(
 
     let pattern = frames_dir.join("frame_%03d.png");
     let extract = run_ffmpeg(&[
-        "-hide_banner",
-        "-y",
-        "-i",
-        compressed.to_str().unwrap(),
-        "-vf",
-        "fps=1,scale='min(960,iw)':-2",
-        "-frames:v",
-        "2",
+        "-hide_banner", "-y", "-i", compressed.to_str().unwrap(),
+        "-vf", "fps=1,scale='min(960,iw)':-2",
+        "-frames:v", "2",
         pattern.to_str().unwrap(),
     ]);
 
@@ -384,10 +324,7 @@ fn partial_restore(
         return (
             false,
             "compression-only".into(),
-            Some(format!(
-                "Frame extract failed: {}",
-                e.chars().take(200).collect::<String>()
-            )),
+            Some(format!("Frame extract failed: {}", e.chars().take(200).collect::<String>())),
             stages,
         );
     }
@@ -551,7 +488,10 @@ pub async fn process_video(
     }
 
     if media_type == "audio" {
-        let out = work_dir.join(format!("{stem}_copy{}", input.extension().and_then(|e| e.to_str()).unwrap_or("")));
+        let out = work_dir.join(format!(
+            "{stem}_copy{}",
+            input.extension().and_then(|e| e.to_str()).unwrap_or("")
+        ));
         fs::copy(&input, &out).map_err(|e| e.to_string())?;
         stages.push("audio:passthrough".into());
         return Ok(ProcessResult {
@@ -571,7 +511,6 @@ pub async fn process_video(
         });
     }
 
-    // video path (existing logic)
     let (compressed_path, codec) = compress_video(&input, &work_dir)?;
     let compressed_size = file_size(&compressed_path);
     let savings = if original_size > 0 {
