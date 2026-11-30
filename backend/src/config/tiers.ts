@@ -18,9 +18,7 @@ export interface TierOffering {
   defaultModel: RestorationModel | null;
   vp9OnSlowOrWeak: boolean;
   maxWidth: number;
-  /** Completed result + savings card lifetime (hours). 0 = keep until managed. */
   expiryHours: number;
-  /** Intermediate stages (upload, compressed, samples) lifetime. */
   stageExpiryHours: number;
   maxFileSizeMB: number;
   canUseVMAF: boolean;
@@ -57,8 +55,8 @@ export const PROGRESSIVE_OFFERINGS: Record<UserTier, TierOffering> = {
   premium: {
     label: 'Premium',
     codecs: ['av1', 'vp9'],
-    models: ['bhi', 'real-web-photo-rgt-s'],
-    defaultModel: 'bhi',
+    models: ['real-web-photo-rgt-s'],
+    defaultModel: 'real-web-photo-rgt-s',
     vp9OnSlowOrWeak: true,
     maxWidth: 1920,
     expiryHours: 168,
@@ -100,7 +98,6 @@ export function modelAllowed(
   return PROGRESSIVE_OFFERINGS[tier].models.includes(model as RestorationModel);
 }
 
-/** Alias used by routingService. */
 export function canAccessModel(tier: UserTier, model: string | null | undefined): boolean {
   return modelAllowed(tier, model);
 }
@@ -110,5 +107,5 @@ export function getDefaultModel(tier: UserTier): RestorationModel | null {
 }
 
 export function hasDesktopAccess(tier: UserTier): boolean {
-  return tier === 'desktop';
+  return tier === 'premium' || tier === 'desktop';
 }

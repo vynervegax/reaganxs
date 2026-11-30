@@ -12,7 +12,6 @@ import DeviceStatus from '@/components/ui/DeviceStatus';
 import RestoreStatus from '@/components/ui/RestoreStatus';
 import { getDeviceProfile } from '@/lib/deviceProfile';
 import ProcessingTicker from '@/components/ui/ProcessingTicker';
-import { restoreImage } from '@/lib/restore';
 
 type JobResult = {
   success?: boolean;
@@ -130,30 +129,22 @@ export default function ProcessPage() {
           /* ignore */
         }
 
-console.log('TIMESTAMP FIELDS:', {
-  completedAt: j.completedAt,
-  updatedAt: j.updatedAt,
-  createdAt: j.createdAt,
-  finishedAt: j.finishedAt,
-  processedAt: j.processedAt,
-});
-
         if (j.status === 'completed' && j.finalUrl) {
-  handleUploadComplete({
-    url: j.finalUrl,
-    savingsPercent: j.savingsPercent ?? 0,
-    modelUsed: j.modelUsed,
-    didRestore: Boolean(j.didRestore ?? j.restored),
-    restored: Boolean(j.restored ?? j.didRestore),
-    originalSize: j.originalSize,
-    finalSize: j.finalSize,
-    codec: j.codec,
-    vmafScore: j.vmafScore,
-    completedAt: j.completedAt || j.updatedAt || j.createdAt,
-    createdAt: j.createdAt,
-  });
-  return;
-}
+          handleUploadComplete({
+            url: j.finalUrl,
+            savingsPercent: j.savingsPercent ?? 0,
+            modelUsed: j.modelUsed,
+            didRestore: Boolean(j.didRestore ?? j.restored),
+            restored: Boolean(j.restored ?? j.didRestore),
+            originalSize: j.originalSize,
+            finalSize: j.finalSize,
+            codec: j.codec,
+            vmafScore: j.vmafScore,
+            completedAt: j.completedAt || j.updatedAt || j.createdAt,
+            createdAt: j.createdAt,
+          });
+          return;
+        }
 
         if (j.status === 'failed' || j.status === 'cancelled') {
           setWatchingJobId(null);
@@ -290,7 +281,7 @@ console.log('TIMESTAMP FIELDS:', {
             <p className="text-white/50 mt-2 text-sm max-w-xl">
               {isLoggedIn
                 ? 'Compress first (SVT-AV1 → VP9). Restore selectively with your tier models.'
-                : 'Demo mode: no login required. RGT-S 4x only. Register for to access ATD FineTune and higher limits.'}
+                : 'Demo mode: no login required. RGT-S 4x only. Register to access higher limits.'}
             </p>
           </div>
           <div
@@ -305,40 +296,18 @@ console.log('TIMESTAMP FIELDS:', {
         </div>
 
         {isLoggedIn && (tier === 'premium' || tier === 'desktop') && (
-  <div className="mb-6 rounded-2xl border border-white/10 bg-white/5 p-4">
-    <p className="text-sm text-white/70 mb-3">On-device restoration</p>
-    <div className="flex flex-wrap gap-3 items-center">
-      <select
-        id="model-select"
-        className="bg-white/5 border border-white/10 rounded-xl px-4 py-2 text-sm"
-        defaultValue="atd"
-      >
-        <option value="rgt">RGT-S</option>
-        <option value="atd">ATD</option>
-        <option value="bhi">BHI</option>
-      </select>
-      <input
-        type="file"
-        accept="image/*"
-        id="restore-file"
-        className="text-sm"
-        onChange={async (e) => {
-          const file = e.target.files?.[0];
-          if (!file) return;
-          const model = (document.getElementById('model-select') as HTMLSelectElement).value as 'rgt' | 'atd' | 'bhi';
-          try {
-            const blob = await restoreImage(file, model);
-            const url = URL.createObjectURL(blob);
-            window.open(url, '_blank');
-          } catch (err) {
-            console.error(err);
-            setError('Restore failed');
-          }
-        }}
-      />
-    </div>
-  </div>
-)}
+          <div className="mb-6 rounded-2xl border border-white/10 bg-white/5 p-4">
+            <p className="text-sm text-white/70">
+              Using RGT-S on the web. Install the Desktop app for BHI and DAT2 models.
+            </p>
+            <Link
+              href="/desktop"
+              className="mt-2 inline-block text-sm text-[#c084fc] hover:underline"
+            >
+              Open Desktop App →
+            </Link>
+          </div>
+        )}
 
         {error && (
           <div className="bg-yellow-900/40 border border-yellow-600/50 text-yellow-200 p-4 rounded-2xl mb-6 text-sm">
@@ -347,35 +316,35 @@ console.log('TIMESTAMP FIELDS:', {
         )}
 
         {watchingJobId && !job && (
-  <div className="mb-6 space-y-3">
-    <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#c084fc]/30 bg-[#c084fc]/10 px-4 py-3">
-      <div>
-        <p className="text-sm font-medium text-white">
-          Processing in progress
-        </p>
-        <p className="text-xs text-white/50">
-          {liveStatus || '…'} · {liveProgress}%
-        </p>
-      </div>
-      <div className="flex gap-2">
-        <button
-          type="button"
-          onClick={() => pollJob(watchingJobId)}
-          className="px-3 py-1.5 rounded-xl text-xs border border-white/20 hover:bg-white/10"
-        >
-          Refresh
-        </button>
-        <Link
-          href="/history"
-          className="px-3 py-1.5 rounded-xl text-xs border border-white/20 hover:bg-white/10"
-        >
-          History
-        </Link>
-      </div>
-    </div>
-    <ProcessingTicker />
-  </div>
-)}
+          <div className="mb-6 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#c084fc]/30 bg-[#c084fc]/10 px-4 py-3">
+              <div>
+                <p className="text-sm font-medium text-white">
+                  Processing in progress
+                </p>
+                <p className="text-xs text-white/50">
+                  {liveStatus || '…'} · {liveProgress}%
+                </p>
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => pollJob(watchingJobId)}
+                  className="px-3 py-1.5 rounded-xl text-xs border border-white/20 hover:bg-white/10"
+                >
+                  Refresh
+                </button>
+                <Link
+                  href="/history"
+                  className="px-3 py-1.5 rounded-xl text-xs border border-white/20 hover:bg-white/10"
+                >
+                  History
+                </Link>
+              </div>
+            </div>
+            <ProcessingTicker />
+          </div>
+        )}
 
         {!job ? (
           <UploadZone

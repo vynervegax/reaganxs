@@ -8,8 +8,8 @@ const R2 =
   'https://pub-3e1cccdd28344fe2bf9883405d1f1e4f.r2.dev';
 
 const MODEL_URLS = {
-  rgt: 'https://pub-3e1cccdd28344fe2bf9883405d1f1e4f.r2.dev/models/4xRealWebPhoto_v2_rtg_s.onnx',
-  atd: 'https://your-r2-public-or-signed.r2.dev/models/atd.onnx',
+  real-web-photo-rgt-s: 'https://pub-3e1cccdd28344fe2bf9883405d1f1e4f.r2.dev/models/4xRealWebPhoto_v2_rtg_s.onnx',
+  dat2: 'https://pub-3e1cccdd28344fe2bf9883405d1f1e4f.r2.dev/models/4xRealWebPhoto_v4_fp32_opset17.onnx',
   bhi: 'https://pub-3e1cccdd28344fe2bf9883405d1f1e4f.r2.dev/models/4xBHI_realplksr_dysample_real.onnx',
 } as const;
 

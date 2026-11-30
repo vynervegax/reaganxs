@@ -38,6 +38,8 @@ export default function SettingsPage() {
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [links, setLinks] = useState<DesktopLinks | null>(null);
+  const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
+  const [isStandalone, setIsStandalone] = useState(false);
 
   const token =
     typeof window !== 'undefined' ? localStorage.getItem('token') : null;
@@ -61,6 +63,23 @@ export default function SettingsPage() {
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    // Detect if already running as installed standalone PWA
+    const standalone =
+      window.matchMedia('(display-mode: standalone)').matches ||
+      (window.navigator as any).standalone === true;
+    setIsStandalone(standalone);
+
+    // Capture the install prompt
+    const handler = (e: Event) => {
+      e.preventDefault();
+      setDeferredPrompt(e);
+    };
+    window.addEventListener('beforeinstallprompt', handler);
+
+    return () => window.removeEventListener('beforeinstallprompt', handler);
+  }, []);
 
   useEffect(() => {
     const run = async () => {
@@ -182,6 +201,19 @@ export default function SettingsPage() {
     }
   };
 
+  const installPwa = async () => {
+    if (!deferredPrompt) {
+      setMessage('Install prompt not available. Use your browser menu → Install app / Add to Home Screen.');
+      return;
+    }
+    deferredPrompt.prompt();
+    const { outcome } = await deferredPrompt.userChoice;
+    if (outcome === 'accepted') {
+      setMessage('ReaganXS Desktop (PWA) installed. It will open in its own window.');
+    }
+    setDeferredPrompt(null);
+  };
+
   const logout = () => {
     localStorage.removeItem('token');
     localStorage.removeItem('user');
@@ -261,7 +293,7 @@ export default function SettingsPage() {
         <div className="rounded-3xl border border-white/10 bg-white/5 p-6 space-y-4">
           <h2 className="text-xl font-semibold">Premium — $2.99 / month</h2>
           <p className="text-sm text-white/60 leading-relaxed">
-            Subscription unlocks the <strong className="text-white">Desktop app</strong> and
+            Subscription unlocks the <strong className="text-white">Desktop app</strong> (PWA + Tauri) and
             the <strong className="text-white">Community models</strong> page.
           </p>
 
@@ -316,24 +348,50 @@ export default function SettingsPage() {
         </div>
 
         {isPremium && (
-          <div id="desktop" className="rounded-3xl border border-white/10 bg-white/5 p-6 space-y-4">
-            <h2 className="text-xl font-semibold">Download ReaganXS Desktop</h2>
-            <p className="text-sm text-white/60">
-              Version {links?.version || '0.1.0'}. Apple Silicon build is live.
-            </p>
-            <div className="flex flex-wrap gap-3">
-              {links?.links['mac-arm64'] && (
-                <Btn href={links.links['mac-arm64']} label="macOS Apple Silicon" />
+          <>
+            {/* Standalone PWA Desktop */}
+            <div className="rounded-3xl border border-white/10 bg-white/5 p-6 space-y-4">
+              <h2 className="text-xl font-semibold">Install Standalone Desktop App (PWA)</h2>
+              <p className="text-sm text-white/60">
+                Opens in its own OS window with no browser tabs or address bar. Uses BHI and DAT2 models on-device.
+              </p>
+              {isStandalone ? (
+                <p className="text-sm text-emerald-300">You are already running the standalone desktop app.</p>
+              ) : (
+                <button
+                  type="button"
+                  onClick={installPwa}
+                  disabled={!deferredPrompt}
+                  className="px-6 py-3 rounded-2xl font-semibold text-black bg-gradient-to-r from-[#f97316] to-[#c084fc] disabled:opacity-50"
+                >
+                  {deferredPrompt ? 'Install ReaganXS Desktop (PWA)' : 'Install available via browser menu'}
+                </button>
               )}
-              {links?.links['mac-x64'] && (
-                <Btn href={links.links['mac-x64']} label="macOS Intel" />
-              )}
-              {links?.links['win-x64'] && (
-                <Btn href={links.links['win-x64']} label="Windows" />
-              )}
+              <p className="text-xs text-white/40">
+                On Chrome/Edge: click the button or use the install icon in the address bar. On Safari: Share → Add to Dock / Home Screen.
+              </p>
             </div>
-            {!links && <p className="text-sm text-white/40">Loading installers…</p>}
-          </div>
+
+            {/* Existing Tauri installers */}
+            <div id="desktop" className="rounded-3xl border border-white/10 bg-white/5 p-6 space-y-4">
+              <h2 className="text-xl font-semibold">Download ReaganXS Desktop (Tauri)</h2>
+              <p className="text-sm text-white/60">
+                Native installer. Version {links?.version || '0.1.0'}. Apple Silicon build is live.
+              </p>
+              <div className="flex flex-wrap gap-3">
+                {links?.links['mac-arm64'] && (
+                  <Btn href={links.links['mac-arm64']} label="macOS Apple Silicon" />
+                )}
+                {links?.links['mac-x64'] && (
+                  <Btn href={links.links['mac-x64']} label="macOS Intel" />
+                )}
+                {links?.links['win-x64'] && (
+                  <Btn href={links.links['win-x64']} label="Windows" />
+                )}
+              </div>
+              {!links && <p className="text-sm text-white/40">Loading installers…</p>}
+            </div>
+          </>
         )}
 
         {message && (
