@@ -6,7 +6,6 @@ import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { restoreImage } from '@/lib/restore';
-import { processVideo } from '@/lib/api';
 
 type ModelOption = 'real-web-photo-rgt-s' | 'bhi' | 'dat2';
 
@@ -74,30 +73,27 @@ export default function DesktopPWAPage() {
     const f = e.target.files?.[0];
     if (f) setFile(f);
   };
+const handleProcess = async () => {
+  if (!file || !isPremium) return;
+  setProcessing(true);
+  setResult(null);
 
-  const handleProcess = async () => {
-    if (!file || !isPremium) return;
-    setProcessing(true);
-    setResult(null);
+  try {
+    const isImage = file.type.startsWith('image/');
 
-    try {
-      const isImage = file.type.startsWith('image/');
-      const useOnDevice = isImage && selectedModel !== 'real-web-photo-rgt-s';
-
-      if (useOnDevice) {
-        const restored = await restoreImage(file, selectedModel as any);
-        setResult(URL.createObjectURL(restored));
-      } else {
-        const job = await processVideo(file, { forceVp9: false });
-        setResult(job.downloadUrl || job.url);
-      }
-    } catch (err) {
-      console.error(err);
-      alert('Processing failed');
-    } finally {
-      setProcessing(false);
+    if (isImage) {
+      const restored = await restoreImage(file, selectedModel as any);
+      setResult(URL.createObjectURL(restored));
+    } else {
+      alert('Video processing on desktop PWA is still routed through the web pipeline. Use the main Process page for videos for now.');
     }
-  };
+  } catch (err) {
+    console.error(err);
+    alert('Processing failed');
+  } finally {
+    setProcessing(false);
+  }
+};
 
   if (isStandalone === null || checking) {
     return (
