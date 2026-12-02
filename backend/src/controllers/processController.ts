@@ -1,9 +1,28 @@
 import { Request, Response } from 'express';
 import { ProcessingJob } from '../models/ProcessingJob';
-import { videoQueue, removeQueuedBullJobs } from '../queue/videoQueue';
+import {
+  videoQueue,
+  removeQueuedBullJobs,
+  normalizeScenarioContext,
+} from '../queue/videoQueue';
 import { sanitizeFilename } from '../utils/sanitizer';
 import type { UserTier } from '../config/tiers';
 import { resolveMediaKind, type MediaKind } from '../config/mediaKinds';
+
+function parseDeviceProfile(req: Request): any {
+  const fromMiddleware = (req as any).deviceProfile;
+  if (fromMiddleware && typeof fromMiddleware === 'object') return fromMiddleware;
+
+  const fallback = { vram: 4096, batteryLevel: 100, isLowPower: false };
+  try {
+    const raw = req.body?.deviceProfile;
+    if (typeof raw === 'string') return JSON.parse(raw);
+    if (raw && typeof raw === 'object') return raw;
+  } catch {
+    /* defaults */
+  }
+  return fallback;
+}
 
 export const processController = {
   async processVideo(req: Request, res: Response) {
@@ -16,23 +35,30 @@ export const processController = {
       | { id?: string; _id?: string; tier?: UserTier; preferredModel?: string }
       | undefined;
 
-    let deviceProfile: any = { vram: 4, batteryLevel: 100, isLowPower: false };
-    try {
-      if (typeof req.body?.deviceProfile === 'string') {
-        deviceProfile = JSON.parse(req.body.deviceProfile);
-      } else if (req.body?.deviceProfile && typeof req.body.deviceProfile === 'object') {
-        deviceProfile = req.body.deviceProfile;
-      }
-    } catch {
-      /* defaults */
-    }
+    const deviceProfile = parseDeviceProfile(req);
     if (req.body?.model) {
       deviceProfile.preferredModel = String(req.body.model);
     }
 
     const tier = ((user?.tier as UserTier) || 'demo') as UserTier;
     const userId = user?.id || user?._id || null;
-    const forceVp9 = req.body?.forceVp9 === 'true' || req.body?.forceVp9 === true;
+
+    const forceVp9 =
+      typeof (req as any).forceVp9 === 'boolean'
+        ? (req as any).forceVp9
+        : req.body?.forceVp9 === 'true' || req.body?.forceVp9 === true;
+
+    // attachScenario middleware normally provides this; normalize here as a fallback
+    const scenario =
+      (req as any).scenario ??
+      normalizeScenarioContext({
+        network: req.body?.network,
+        device: req.body?.device,
+        content: req.body?.content,
+        platform: req.body?.platform,
+        deviceProfile,
+        forceVp9,
+      });
 
     const mediaKind: MediaKind =
       ((req as any).mediaKind as MediaKind) ||
@@ -48,6 +74,10 @@ export const processController = {
       progress: 0,
       tier,
       forceVp9,
+      network: scenario.network,
+      device: scenario.device,
+      content: scenario.content ?? null,
+      platform: scenario.platform,
     });
 
     const bullJob = await videoQueue.add(
@@ -64,6 +94,7 @@ export const processController = {
         mediaKind,
         mimeType: file.mimetype,
         forceVp9,
+        ...scenario,
       },
       { removeOnComplete: 100, removeOnFail: 50, priority: 5 }
     );
@@ -86,6 +117,8 @@ export const processController = {
       return res.status(404).json({ success: false, message: 'Job not found' });
     }
 
+    const j = job as any;
+
     return res.json({
       success: true,
       job: {
@@ -102,15 +135,31 @@ export const processController = {
         codec: job.codec || null,
         originalSize: job.originalSize,
         finalSize: job.compressedSize || null,
-        compressedKey: (job as any).compressedKey || null,
-        mediaKind: (job as any).mediaKind || 'video',
+        compressedKey: j.compressedKey || null,
+        mediaKind: j.mediaKind || 'video',
         canRetryRestore: Boolean(
-          (job.status === 'failed' || job.status === 'cancelled') &&
-            (job as any).compressedKey
+          (job.status === 'failed' || job.status === 'cancelled') && j.compressedKey
         ),
         error: job.error || null,
         previewFrames: job.previewFrameUrls || [],
         previewClipUrl: job.previewClipUrl || null,
+
+        // ---- scenario + savings-card fields ----
+        scenario: j.scenario ?? null,
+        crf: j.crf ?? null,
+        preset: j.preset ?? null,
+        platform: j.platform ?? null,
+        tier: job.tier ?? null,
+        restoreSkippedReason: j.restoreSkippedReason ?? null,
+        restorePlanReason: j.restorePlanReason ?? null,
+        verifiedCodecs: j.verifiedCodecs ?? [],
+        createdAt: j.createdAt ?? null,
+        completedAt: j.completedAt ?? null,
+        expiresAt: j.expiresAt ?? null,
+        processingTimeMs:
+          j.createdAt && j.completedAt
+            ? new Date(j.completedAt).getTime() - new Date(j.createdAt).getTime()
+            : null,
       },
     });
   },
@@ -138,7 +187,8 @@ export const processController = {
         const bj = await videoQueue.getJob(String(job.bullJobId));
         if (bj) {
           const state = String(await bj.getState());
-          if (state === 'waiting' || state === 'delayed') {
+          // 'prioritized' matters — jobs enqueued with a priority sit there on BullMQ v5+
+          if (state === 'waiting' || state === 'delayed' || state === 'prioritized') {
             await bj.remove();
             removed = 1;
           }
@@ -200,6 +250,23 @@ export const processController = {
     const promote = req.body?.promote === true || req.body?.promote === 'true';
     const priority = promote ? 1 : 8;
     const mediaKind = (job as any).mediaKind || 'video';
+    const j = job as any;
+
+    const deviceProfile = req.body?.deviceProfile || {
+      vram: 4096,
+      batteryLevel: 100,
+      isLowPower: false,
+    };
+
+    // Reuse the stored scenario so the rebuilt decision matches the original run
+    const scenario = normalizeScenarioContext({
+      network: req.body?.network ?? j.network,
+      device: req.body?.device ?? j.device,
+      content: req.body?.content ?? j.content,
+      platform: req.body?.platform ?? j.platform,
+      deviceProfile,
+      forceVp9: Boolean(j.forceVp9),
+    });
 
     job.status = 'queued';
     job.progress = 35;
@@ -215,18 +282,15 @@ export const processController = {
         userId: job.userId ? String(job.userId) : null,
         tier: job.tier || 'demo',
         preferredModel: req.body?.model,
-        deviceProfile: req.body?.deviceProfile || {
-          vram: 4,
-          batteryLevel: 100,
-          isLowPower: false,
-        },
+        deviceProfile,
         resumeFrom: 'restore',
         compressedKey: job.compressedKey ?? undefined,
         compressedSize: job.compressedSize ?? undefined,
         codec: job.codec ?? undefined,
         skipCompress: true,
         mediaKind,
-        forceVp9: Boolean((job as any).forceVp9),
+        forceVp9: Boolean(j.forceVp9),
+        ...scenario,
       },
       { removeOnComplete: 100, removeOnFail: 50, priority }
     );

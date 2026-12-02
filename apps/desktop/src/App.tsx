@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import UploadZone from './components/UploadZone';
+import UploadZone, { type DesktopScenario } from './components/UploadZone';
 import ProgressBar from './components/ProgressBar';
 import ModelSelector from './components/ModelSelector';
 import HardwareInfo from './components/HardwareInfo';
@@ -15,6 +15,7 @@ export default function App() {
   const [stage, setStage] = useState('idle');
   const [selectedModel, setSelectedModel] = useState('atd-webphoto');
   const [allowRealModel, setAllowRealModel] = useState(false);
+  const [deviceTier, setDeviceTier] = useState<'weak' | 'strong'>('strong');
   const [modelStatus, setModelStatus] = useState<{
     loaded: boolean;
     name?: string | null;
@@ -29,7 +30,20 @@ export default function App() {
       .catch(() => setModelStatus({ loaded: false }));
   }, []);
 
-  const handleUpload = async (filePath: string) => {
+  // Real GPU VRAM is a far better signal than navigator.deviceMemory
+  // (which WKWebView / WebKitGTK do not expose).
+  useEffect(() => {
+    tauriApi
+      .getGpuMemoryInfo?.()
+      .then((g) => {
+        const available = Number(g?.available_vram_mb ?? 4096);
+        const strong = available >= 4096 && !g?.is_low_memory;
+        setDeviceTier(strong ? 'strong' : 'weak');
+      })
+      .catch(() => setDeviceTier('strong'));
+  }, []);
+
+  const handleUpload = async (filePath: string, scenario: DesktopScenario) => {
     setIsProcessing(true);
     setError(null);
     setResult(null);
@@ -41,7 +55,8 @@ export default function App() {
       const res = await tauriApi.processVideo(
         filePath,
         selectedModel,
-        allowRealModel
+        allowRealModel,
+        scenario
       );
       setProgress(100);
       setStage('complete');
@@ -66,6 +81,9 @@ export default function App() {
       setModelStatus({ loaded: false, name: null });
     }
   };
+
+  const presetLabel =
+    result?.codec === 'libvpx-vp9' ? 'cpu-used' : 'Preset';
 
   return (
     <div className="min-h-screen bg-[#1c140f] text-white relative overflow-hidden">
@@ -118,10 +136,18 @@ export default function App() {
                 : 'Locked — Premium required for RGT/ATD'}
             </span>
           </div>
+          <div>
+            <span className="text-white/40">Device class · </span>
+            <span className="text-white/70">{deviceTier}</span>
+          </div>
         </div>
 
         {!result && (
-          <UploadZone onUpload={handleUpload} disabled={isProcessing} />
+          <UploadZone
+            onUpload={handleUpload}
+            disabled={isProcessing}
+            device={deviceTier}
+          />
         )}
 
         {isProcessing && (
@@ -152,9 +178,9 @@ export default function App() {
               </p>
               <p className="text-xs text-white/50 mt-1">
                 {result.message ||
-  (result.restored
-    ? 'Compressed and restored'
-    : 'Compressed. Restoration skipped or not beneficial.')}
+                  (result.restored
+                    ? 'Compressed and restored'
+                    : 'Compressed. Restoration skipped or not beneficial.')}
               </p>
             </div>
 
@@ -177,6 +203,35 @@ export default function App() {
                   {result.output_path}
                 </p>
               </div>
+            </div>
+
+            {/* Scenario / encode settings */}
+            <div className="flex flex-wrap gap-2 text-xs">
+              {typeof result.scenario === 'number' && (
+                <span className="px-3 py-1 rounded-full border border-white/15 bg-white/5 text-white/70">
+                  Scenario {result.scenario}
+                </span>
+              )}
+              {typeof result.crf === 'number' && (
+                <span className="px-3 py-1 rounded-full border border-white/15 bg-white/5 text-white/70">
+                  CRF {result.crf}
+                </span>
+              )}
+              {typeof result.preset === 'number' && (
+                <span className="px-3 py-1 rounded-full border border-white/15 bg-white/5 text-white/70">
+                  {presetLabel} {result.preset}
+                </span>
+              )}
+              {result.media_type && (
+                <span className="px-3 py-1 rounded-full border border-white/15 bg-white/5 text-white/70">
+                  {result.media_type}
+                </span>
+              )}
+              {result.restore_plan_reason && (
+                <span className="px-3 py-1 rounded-full border border-[#c084fc]/30 bg-[#c084fc]/10 text-[#c084fc]/90">
+                  {result.restore_plan_reason}
+                </span>
+              )}
             </div>
 
             <SavingsCard result={result} />

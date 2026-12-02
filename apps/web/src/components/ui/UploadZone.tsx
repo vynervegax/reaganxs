@@ -1,8 +1,16 @@
+//web 
+
 'use client';
 
 import { useCallback, useRef, useState } from 'react';
 import { resilientFetch } from '@/lib/resilientFetch';
 import ProcessingTicker from '@/components/ui/ProcessingTicker';
+import {
+  prepareWebJob,
+  slowConnectionMessage,
+  type UserTier,
+  type WebJobPayload,
+} from '@/lib/webUpload';
 
 export type ProcessJobResult = {
   url: string;
@@ -24,6 +32,16 @@ export type ProcessJobResult = {
   stages?: string[];
   mediaKind?: string;
   previewFrames?: string[];
+  // scenario + savings card
+  scenario?: number | null;
+  crf?: number | null;
+  preset?: number | null;
+  platform?: string | null;
+  restoreMode?: string | null;
+  createdAt?: string | null;
+  completedAt?: string | null;
+  expiresAt?: string | null;
+  processingTimeMs?: number | null;
 };
 
 type Props = {
@@ -56,25 +74,6 @@ function detectMediaKind(file: File): 'video' | 'image' {
   return 'video';
 }
 
-async function estimateUploadSpeed(): Promise<{ slow: boolean }> {
-  const conn = (navigator as any).connection;
-  if (conn) {
-    const effectiveType = conn.effectiveType as string | undefined;
-    const downlink = conn.downlink as number | undefined;
-    if (effectiveType && ['slow-2g', '2g', '3g'].includes(effectiveType)) {
-      return { slow: true };
-    }
-    if (downlink && downlink < 5) {
-      return { slow: true };
-    }
-  }
-  return { slow: false };
-}
-
-function slowConnectionMessage(): string {
-  return 'Your connection looks slow. We’re prioritising speed so your video finishes sooner. For better quality (AV1), try a faster network or Wi-Fi.';
-}
-
 export default function UploadZone({
   onUploadComplete,
   deviceProfile,
@@ -89,6 +88,8 @@ export default function UploadZone({
   const [status, setStatus] = useState('');
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [speedNotice, setSpeedNotice] = useState<string | null>(null);
+  const [isScreenRecording, setIsScreenRecording] = useState(false);
+
   const abortRef = useRef<AbortController | XMLHttpRequest | null>(null);
   const cancelledRef = useRef(false);
 
@@ -121,6 +122,7 @@ export default function UploadZone({
   const cancelJob = useCallback(async () => {
     cancelledRef.current = true;
     const id = activeJobId;
+
     if (id) {
       try {
         await fetch(`${API_BASE}/api/process/${id}/cancel`, {
@@ -131,6 +133,7 @@ export default function UploadZone({
         /* ignore */
       }
     }
+
     try {
       if (abortRef.current instanceof AbortController) {
         abortRef.current.abort();
@@ -140,6 +143,7 @@ export default function UploadZone({
     } catch {
       /* ignore */
     }
+
     clearActiveJob();
     setUploading(false);
     setProgress(0);
@@ -162,6 +166,7 @@ export default function UploadZone({
           await new Promise((res) => setTimeout(res, 5000));
           return poll();
         }
+
         const d = await r.json().catch(() => ({} as any));
         if (!r.ok || !d.job) {
           if (r.status >= 500) {
@@ -193,9 +198,20 @@ export default function UploadZone({
             vmafScore: j.vmafScore,
             mediaKind: j.mediaKind,
             previewFrames: j.previewFrames || j.previewFrameUrls || [],
+            restoreSkippedReason: j.restoreSkippedReason ?? null,
+            scenario: j.scenario ?? null,
+            crf: j.crf ?? null,
+            preset: j.preset ?? null,
+            platform: j.platform ?? null,
+            restoreMode: j.restoreMode ?? null,
+            createdAt: j.createdAt ?? null,
+            completedAt: j.completedAt ?? null,
+            expiresAt: j.expiresAt ?? null,
+            processingTimeMs: j.processingTimeMs ?? null,
           });
           return;
         }
+
         if (j.status === 'failed') {
           clearActiveJob();
           throw new Error(j.error || 'Processing failed');
@@ -204,16 +220,18 @@ export default function UploadZone({
           clearActiveJob();
           throw new Error('Cancelled');
         }
+
         await new Promise((res) => setTimeout(res, 4000));
         return poll();
       };
+
       await poll();
     },
     [onUploadComplete, tier, isLoggedIn, rememberJob, clearActiveJob]
   );
 
   const uploadClassic = useCallback(
-    async (file: File, forceVp9: boolean) => {
+    async (file: File, payload: WebJobPayload) => {
       setStatus('Uploading…');
       setProgress(5);
 
@@ -228,8 +246,14 @@ export default function UploadZone({
         form.append('deviceProfile', JSON.stringify(deviceProfile));
       }
       if (selectedModel) form.append('model', selectedModel);
-      if (forceVp9) form.append('forceVp9', 'true');
-      form.append('tier', tier);
+
+      // ---- scenario payload ----
+      form.append('tier', payload.tier);
+      form.append('forceVp9', String(payload.forceVp9));
+      form.append('network', payload.network);
+      form.append('device', payload.device);
+      form.append('content', payload.content);
+      form.append('platform', payload.platform);
 
       const res = await resilientFetch(`${API_BASE}/api/process`, {
         method: 'POST',
@@ -251,19 +275,16 @@ export default function UploadZone({
       setProgress(20);
       await pollUntilDone(String(data.jobId), file);
     },
-    [authHeaders, deviceProfile, selectedModel, pollUntilDone, tier]
+    [authHeaders, deviceProfile, selectedModel, pollUntilDone]
   );
 
   const uploadLargeViaR2 = useCallback(
-    async (file: File, forceVp9: boolean) => {
+    async (file: File, payload: WebJobPayload) => {
       setStatus('Large file — preparing direct upload…');
       setProgress(3);
 
       const kind = detectMediaKind(file);
-      const headers = {
-        ...authHeaders(),
-        'Content-Type': 'application/json',
-      };
+      const headers = { ...authHeaders(), 'Content-Type': 'application/json' };
 
       const presignRes = await fetch(`${API_BASE}/api/upload/presign`, {
         method: 'POST',
@@ -273,6 +294,7 @@ export default function UploadZone({
           contentType: file.type || 'application/octet-stream',
         }),
       });
+
       const presignData = await presignRes.json().catch(() => ({} as any));
       if (!presignRes.ok || !presignData.uploadUrl) {
         throw new Error(
@@ -280,6 +302,7 @@ export default function UploadZone({
             'Direct upload not available. Try a smaller file or check API routes.'
         );
       }
+
       const { uploadUrl, key } = presignData;
 
       setStatus('Uploading directly to storage…');
@@ -301,15 +324,14 @@ export default function UploadZone({
             setStatus(`Uploading… ${pct}%`);
           }
         };
+
         xhr.onload = () => {
           if (xhr.status >= 200 && xhr.status < 300) resolve();
           else reject(new Error(`Storage upload failed (${xhr.status})`));
         };
         xhr.onerror = () =>
           reject(
-            new Error(
-              'Network error during direct upload (check R2 CORS for your site origin)'
-            )
+            new Error('Network error during direct upload (check R2 CORS for your site origin)')
           );
         xhr.onabort = () => reject(new Error('Upload cancelled'));
         xhr.send(file);
@@ -330,10 +352,16 @@ export default function UploadZone({
           skipCompress: false,
           model: selectedModel,
           deviceProfile,
-          forceVp9,
-          tier,
+          // ---- scenario payload ----
+          tier: payload.tier,
+          forceVp9: payload.forceVp9,
+          network: payload.network,
+          device: payload.device,
+          content: payload.content,
+          platform: payload.platform,
         }),
       });
+
       const completeData = await completeRes.json().catch(() => ({} as any));
       if (!completeRes.ok || !completeData.success) {
         throw new Error(
@@ -345,7 +373,7 @@ export default function UploadZone({
       setProgress(65);
       await pollUntilDone(String(completeData.jobId), file);
     },
-    [authHeaders, deviceProfile, selectedModel, pollUntilDone, tier]
+    [authHeaders, deviceProfile, selectedModel, pollUntilDone]
   );
 
   const upload = useCallback(
@@ -357,20 +385,19 @@ export default function UploadZone({
       cancelledRef.current = false;
 
       try {
-        // Demo always VP9. Free only when connection is slow.
-        let forceVp9 = tier === 'demo';
-        if (tier === 'free') {
-          const speed = await estimateUploadSpeed();
-          forceVp9 = speed.slow;
-          if (forceVp9) {
-            setSpeedNotice(slowConnectionMessage());
-          }
+        const payload = await prepareWebJob(tier as UserTier, {}, {
+          file,
+          content: isScreenRecording ? 'screen' : undefined,
+        });
+
+        if (payload.forceVp9 && tier === 'free') {
+          setSpeedNotice(slowConnectionMessage());
         }
 
         if (file.size >= LARGE_UPLOAD_BYTES) {
-          await uploadLargeViaR2(file, forceVp9);
+          await uploadLargeViaR2(file, payload);
         } else {
-          await uploadClassic(file, forceVp9);
+          await uploadClassic(file, payload);
         }
       } catch (err: any) {
         if (
@@ -388,7 +415,7 @@ export default function UploadZone({
         abortRef.current = null;
       }
     },
-    [uploadClassic, uploadLargeViaR2, tier]
+    [uploadClassic, uploadLargeViaR2, tier, isScreenRecording]
   );
 
   const onDrop = (e: React.DragEvent) => {
@@ -429,9 +456,21 @@ export default function UploadZone({
         <p className="text-lg font-medium text-white mb-2">
           Drop a video or image here
         </p>
-        <p className="text-sm text-white/50 mb-6">
+        <p className="text-sm text-white/50 mb-4">
           Video · PNG · JPEG · WebP · AVIF · compress first, restore selectively
         </p>
+
+        <label className="flex items-center justify-center gap-2 mb-6 text-xs text-white/60 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={isScreenRecording}
+            disabled={uploading}
+            onChange={(e) => setIsScreenRecording(e.target.checked)}
+            className="h-3.5 w-3.5 rounded border-white/20 bg-white/5 accent-[#c084fc]"
+          />
+          Screen recording / screencast
+          <span className="text-white/30">(text-sharp encode, no restoration)</span>
+        </label>
 
         <label className="inline-flex cursor-pointer px-6 py-3 rounded-2xl font-semibold text-black bg-gradient-to-r from-[#f97316] to-[#c084fc]">
           {uploading ? 'Processing…' : 'Choose file'}

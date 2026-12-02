@@ -1,10 +1,8 @@
 // apps/desktop/src-tauri/src/lib.rs
-
 mod commands;
 mod state;
 
 use state::AppState;
-use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -17,6 +15,10 @@ pub fn run() {
             commands::hardware::get_hardware_info,
             commands::models::load_model,
             commands::models::unload_model,
+            commands::models::list_models,
+            // Was missing — App.tsx calls this on mount and silently failed,
+            // leaving the model-session indicator permanently "Not loaded".
+            commands::models::get_model_status,
             commands::models::get_gpu_memory_info,
             commands::models::run_batch_inference,
             commands::process_video::process_video,

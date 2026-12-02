@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { optionalAuthenticate } from '../middleware/auth';
 import { r2Service } from '../services/r2Service';
 import { ProcessingJob } from '../models/ProcessingJob';
-import { videoQueue } from '../queue/videoQueue';
+import { videoQueue, normalizeScenarioContext } from '../queue/videoQueue';
 import { sanitizeFilename } from '../utils/sanitizer';
 import type { UserTier } from '../config/tiers';
 import path from 'path';
@@ -58,6 +58,11 @@ router.post('/complete', optionalAuthenticate, async (req, res) => {
       mimeType,
       mediaKind: bodyKind,
       forceVp9: bodyForceVp9,
+      // ---- scenario inputs ----
+      network,
+      device,
+      content,
+      platform,
     } = req.body;
 
     if (!key || !originalFilename || !originalSize) {
@@ -82,6 +87,15 @@ router.post('/complete', optionalAuthenticate, async (req, res) => {
     const userId = user?.id || user?._id || null;
     const forceVp9 = bodyForceVp9 === true || bodyForceVp9 === 'true';
 
+    const scenario = normalizeScenarioContext({
+      network,
+      device,
+      content,
+      platform,
+      deviceProfile,
+      forceVp9,
+    });
+
     const mediaKind: MediaKind =
       (bodyKind as MediaKind) || resolveMediaKind(mimeType, originalFilename);
 
@@ -96,6 +110,10 @@ router.post('/complete', optionalAuthenticate, async (req, res) => {
       tier,
       r2Key: key,
       forceVp9,
+      network: scenario.network,
+      device: scenario.device,
+      content: scenario.content ?? null,
+      platform: scenario.platform,
     });
 
     const localPath = path.join(
@@ -124,6 +142,7 @@ router.post('/complete', optionalAuthenticate, async (req, res) => {
         mediaKind,
         mimeType,
         forceVp9,
+        ...scenario,
       },
       { removeOnComplete: 100, removeOnFail: 50 }
     );
@@ -133,6 +152,7 @@ router.post('/complete', optionalAuthenticate, async (req, res) => {
       jobId: job._id,
       status: 'queued',
       mediaKind,
+      scenario: scenario.platform, // handy for debugging in the network tab
     });
   } catch (err: any) {
     console.error('[upload/complete]', err);
