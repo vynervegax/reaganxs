@@ -1,5 +1,4 @@
 //desktop PWA
-
 'use client';
 
 import {
@@ -12,6 +11,12 @@ import {
   type PointerEvent as RPointerEvent,
 } from 'react';
 import { useRouter } from 'next/navigation';
+import {
+  MODELS,
+  DEFAULT_MODEL,
+  isModelId,
+  type ModelId,
+} from '@/lib/models';
 
 /* ══════════════════════════════════════════════════════════════════════════
    ReaganXS Studio — standalone PWA one-pager
@@ -24,14 +29,13 @@ const API_BASE = (
   'http://localhost:4000'
 )
   .trim()
-  .replace(/\/$/, '');
+  .replace(/\/+$/, '');
 
 const SESSION_KEY = 'rx_studio_session';
 const PARAMS_KEY = 'rx_studio_params';
 const HISTORY_KEY = 'rx_studio_history';
 const VIEW_KEY = 'rx_studio_view';
 
-type ModelId = 'real-web-photo-rgt-s' | 'bhi' | 'dat2' | 'atd-webphoto';
 type Engine = 'neural' | 'dsp';
 type Tier = 'demo' | 'free' | 'premium' | 'desktop';
 
@@ -94,7 +98,7 @@ type HistoryItem = {
 };
 
 const DEFAULT_PARAMS: Params = {
-  model: 'bhi',
+  model: DEFAULT_MODEL,
   engine: 'neural',
   scale: 2,
   denoise: 22,
@@ -116,53 +120,6 @@ const DEFAULT_VIEW: View = {
   panX: 0,
   panY: 0,
 };
-
-const MODELS: {
-  id: ModelId;
-  name: string;
-  family: string;
-  note: string;
-  speed: number;
-  quality: number;
-  key: 'rgt' | 'atd' | 'bhi';
-}[] = [
-  {
-    id: 'bhi',
-    name: 'BHI RealPLKSR',
-    family: 'CNN · 4×',
-    note: 'Fastest real weights. Clean edges, low VRAM.',
-    speed: 92,
-    quality: 78,
-    key: 'bhi',
-  },
-  {
-    id: 'real-web-photo-rgt-s',
-    name: 'Real Web Photo RGT-S',
-    family: 'Transformer · 4×',
-    note: 'Balanced detail recovery for photographic web media.',
-    speed: 54,
-    quality: 88,
-    key: 'rgt',
-  },
-  {
-    id: 'atd-webphoto',
-    name: 'Real Web Photo ATD',
-    family: 'Transformer · 4×',
-    note: 'Heavier attention stack. Strong texture synthesis.',
-    speed: 34,
-    quality: 93,
-    key: 'atd',
-  },
-  {
-    id: 'dat2',
-    name: 'DAT2 x4',
-    family: 'Dual-attention · 4×',
-    note: 'Maximum fidelity. Longest runtime, highest memory.',
-    speed: 20,
-    quality: 97,
-    key: 'atd',
-  },
-];
 
 const PRESETS: { id: string; name: string; hint: string; patch: Partial<Params> }[] = [
   {
@@ -261,7 +218,8 @@ class Sfx {
     try {
       if (!this.ctx) {
         const Ctor =
-          window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
         if (!Ctor) return null;
         this.ctx = new Ctor();
       }
@@ -290,25 +248,25 @@ class Sfx {
     o.stop(t + dur + 0.03);
   }
 
-  tick() {
-    this.tone(1180, 0.035, 'square', 0.012);
-  }
-  select() {
-    this.tone(660, 0.07, 'triangle', 0.024);
-  }
+  tick() { this.tone(1180, 0.035, 'square', 0.012); }
+  select() { this.tone(660, 0.07, 'triangle', 0.024); }
+
   open() {
     this.tone(392, 0.09, 'sine', 0.026);
     setTimeout(() => this.tone(587, 0.1, 'sine', 0.022), 60);
   }
+
   success() {
     [523, 659, 784, 1046].forEach((f, i) =>
       setTimeout(() => this.tone(f, 0.26, 'triangle', 0.022), i * 78)
     );
   }
+
   fail() {
     this.tone(196, 0.22, 'sawtooth', 0.02);
     setTimeout(() => this.tone(147, 0.3, 'sine', 0.02), 90);
   }
+
   close() {
     this.ctx?.close().catch(() => undefined);
     this.ctx = null;
@@ -350,6 +308,7 @@ function boxBlur(data: Uint8ClampedArray, w: number, h: number, r: number) {
     }
     for (let y = 0; y < h; y++) out[(y * w + x) * 4 + 3] = tmp[(y * w + x) * 4 + 3];
   }
+
   return out;
 }
 
@@ -394,9 +353,9 @@ function applyChain(img: ImageData, p: Params) {
 
   if (p.contrast !== 0 || p.saturation !== 0) {
     for (let i = 0; i < d.length; i += 4) {
-      let r = (d[i] - 128) * ct + 128;
-      let g = (d[i + 1] - 128) * ct + 128;
-      let b = (d[i + 2] - 128) * ct + 128;
+      const r = (d[i] - 128) * ct + 128;
+      const g = (d[i + 1] - 128) * ct + 128;
+      const b = (d[i + 2] - 128) * ct + 128;
       const l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
       d[i] = l + (r - l) * sat;
       d[i + 1] = l + (g - l) * sat;
@@ -426,6 +385,7 @@ function applyChain(img: ImageData, p: Params) {
       d[i + 2] += n;
     }
   }
+
   return img;
 }
 
@@ -439,6 +399,7 @@ function drawUpscaled(
 ) {
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
+
   let cw = sw;
   let ch = sh;
   let cur: CanvasImageSource = src;
@@ -456,13 +417,14 @@ function drawUpscaled(
     cw = step.width;
     ch = step.height;
   }
+
   ctx.clearRect(0, 0, tw, th);
   ctx.drawImage(cur, 0, 0, tw, th);
 }
 
 function canvasToBlob(c: HTMLCanvasElement, type: string, q: number): Promise<Blob> {
   return new Promise((resolve, reject) =>
-    c.toBlob((b) => (b ? resolve(b) : reject(new Error('Encode failed')), type, q))
+    c.toBlob((b) => (b ? resolve(b) : reject(new Error('Encode failed'))), type, q)
   );
 }
 
@@ -512,6 +474,7 @@ async function makeTestChart(): Promise<Blob> {
     x.arc(120, 350, r, 0, Math.PI * 2);
     x.stroke();
   }
+
   x.strokeStyle = '#22d3ee';
   for (let a = 0; a < 36; a++) {
     x.beginPath();
@@ -555,6 +518,7 @@ async function makeTestChart(): Promise<Blob> {
 /* ── icons ───────────────────────────────────────────────────────────────── */
 
 type IconProps = { size?: number; className?: string };
+
 const svg = (path: React.ReactNode, vb = '0 0 24 24') =>
   function Icon({ size = 16, className = '' }: IconProps) {
     return (
@@ -669,6 +633,7 @@ function AmbientField({ active }: { active: boolean }) {
         ctx.fillStyle = `rgba(${col},${active ? 0.5 : 0.28})`;
         ctx.fill();
       }
+
       raf = requestAnimationFrame(draw);
     };
     raf = requestAnimationFrame(draw);
@@ -774,10 +739,7 @@ function Slider({
     <label className="block select-none">
       <div className="mb-1.5 flex items-baseline justify-between gap-2">
         <span className="text-[11px] font-medium text-[#c9b3a3]">{label}</span>
-        <span
-          className="font-mono text-[11px] tabular-nums"
-          style={{ color: accent }}
-        >
+        <span className="font-mono text-[11px] tabular-nums" style={{ color: accent }}>
           {value > 0 && min < 0 ? '+' : ''}
           {value}
           {unit}
@@ -794,12 +756,7 @@ function Slider({
         onChange={(e) => onChange(Number(e.target.value))}
         onPointerUp={onCommit}
         onKeyUp={onCommit}
-        style={
-          {
-            '--pct': `${pct}%`,
-            '--accent': accent,
-          } as CSSProperties
-        }
+        style={{ '--pct': `${pct}%`, '--accent': accent } as CSSProperties}
       />
       {hint ? <p className="mt-1 text-[10px] leading-snug text-[#8d7566]">{hint}</p> : null}
     </label>
@@ -882,11 +839,13 @@ function LockScreen({
     e.preventDefault();
     setErr(null);
     setLocked(null);
+
     if (!email.trim() || !password) {
       setErr('Enter your account email and password.');
       sfx.fail();
       return;
     }
+
     setBusy(true);
     try {
       const res = await fetch(`${API_BASE}/api/auth/login`, {
@@ -896,6 +855,7 @@ function LockScreen({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.message || `Sign-in failed (${res.status})`);
+
       const token: string | undefined = data?.token || data?.accessToken;
       if (!token) throw new Error('No session token returned by the API.');
 
@@ -913,6 +873,7 @@ function LockScreen({
         sfx.fail();
         return;
       }
+
       sfx.success();
       onSession({ email: md?.user?.email || email.trim(), tier, demo: false, token });
     } catch (e) {
@@ -1188,6 +1149,7 @@ export default function DesktopStudioPage() {
     webgpu: false,
     ep: 'wasm',
   });
+
   const [clock, setClock] = useState('');
   const [dragOver, setDragOver] = useState(false);
   const [holding, setHolding] = useState(false);
@@ -1212,8 +1174,13 @@ export default function DesktopStudioPage() {
 
   /* boot */
   useEffect(() => {
-    setParams(readJSON(PARAMS_KEY, DEFAULT_PARAMS));
+    const storedParams = readJSON(PARAMS_KEY, DEFAULT_PARAMS);
+    setParams({
+      ...storedParams,
+      model: isModelId(storedParams.model) ? storedParams.model : DEFAULT_MODEL,
+    });
     setView(readJSON(VIEW_KEY, DEFAULT_VIEW));
+
     try {
       const raw = localStorage.getItem(HISTORY_KEY);
       if (raw) setHistory(JSON.parse(raw));
@@ -1240,6 +1207,7 @@ export default function DesktopStudioPage() {
     const cores = navigator.hardwareConcurrency || 4;
     const memory = (navigator as unknown as { deviceMemory?: number }).deviceMemory || 8;
     const webgpu = typeof navigator !== 'undefined' && 'gpu' in navigator;
+
     let gpu = 'Software rasteriser';
     try {
       const c = document.createElement('canvas');
@@ -1299,29 +1267,15 @@ export default function DesktopStudioPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  useEffect(() => {
-    sfx.muted = muted;
-  }, [muted, sfx]);
+  useEffect(() => { sfx.muted = muted; }, [muted, sfx]);
+  useEffect(() => { if (session) writeJSON(SESSION_KEY, session); }, [session]);
+  useEffect(() => { writeJSON(PARAMS_KEY, params); }, [params]);
+  useEffect(() => { writeJSON(VIEW_KEY, view); }, [view]);
+  useEffect(() => { writeJSON(HISTORY_KEY, history.slice(0, 8)); }, [history]);
 
-  useEffect(() => {
-    if (session) writeJSON(SESSION_KEY, session);
-  }, [session]);
-  useEffect(() => {
-    writeJSON(PARAMS_KEY, params);
-  }, [params]);
-  useEffect(() => {
-    writeJSON(VIEW_KEY, view);
-  }, [view]);
-  useEffect(() => {
-    writeJSON(HISTORY_KEY, history.slice(0, 8));
-  }, [history]);
-
-  const patch = useCallback(
-    (p: Partial<Params>) => {
-      setParams((old) => ({ ...old, ...p }));
-    },
-    []
-  );
+  const patch = useCallback((p: Partial<Params>) => {
+    setParams((old) => ({ ...old, ...p }));
+  }, []);
 
   const activeModel = useMemo(
     () => MODELS.find((m) => m.id === params.model) || MODELS[0],
@@ -1341,38 +1295,27 @@ export default function DesktopStudioPage() {
         sfx.fail();
         return;
       }
+
       try {
         const bmp = await createImageBitmap(f);
         if (srcUrlRef.current) URL.revokeObjectURL(srcUrlRef.current);
         const url = URL.createObjectURL(f);
         srcUrlRef.current = url;
         setSrcUrl(url);
-        setSrcBitmap((old) => {
-          old?.close();
-          return bmp;
-        });
-        setNeuralBitmap((old) => {
-          old?.close();
-          return null;
-        });
+        setSrcBitmap((old) => { old?.close(); return bmp; });
+        setNeuralBitmap((old) => { old?.close(); return null; });
         setNeuralFor(null);
         setFile(f);
+
         if (resultUrlRef.current) {
           URL.revokeObjectURL(resultUrlRef.current);
           resultUrlRef.current = null;
         }
+
         setJob({
-          status: 'idle',
-          stage: '',
-          progress: 0,
-          elapsed: 0,
-          error: null,
-          notice: null,
-          engineUsed: null,
-          outW: 0,
-          outH: 0,
-          outBytes: 0,
-          url: null,
+          status: 'idle', stage: '', progress: 0, elapsed: 0,
+          error: null, notice: null, engineUsed: null,
+          outW: 0, outH: 0, outBytes: 0, url: null,
         });
         setView((v) => ({ ...v, zoom: 1, panX: 0, panY: 0, split: 50 }));
         sfx.open();
@@ -1410,10 +1353,8 @@ export default function DesktopStudioPage() {
       const pw = Math.max(2, Math.round(tw * s));
       const ph = Math.max(2, Math.round(th * s));
 
-      before.width = pw;
-      before.height = ph;
-      after.width = pw;
-      after.height = ph;
+      before.width = pw; before.height = ph;
+      after.width = pw; after.height = ph;
 
       const bc = before.getContext('2d', { willReadFrequently: false });
       const ac = after.getContext('2d', { willReadFrequently: true });
@@ -1434,6 +1375,7 @@ export default function DesktopStudioPage() {
     if (!srcBitmap || !file || job.status === 'running') return;
     abortRef.current = false;
     const started = performance.now();
+
     if (jobTimer.current) window.clearInterval(jobTimer.current);
     jobTimer.current = window.setInterval(() => {
       setJob((j) => (j.status === 'running' ? { ...j, elapsed: performance.now() - started } : j));
@@ -1443,17 +1385,9 @@ export default function DesktopStudioPage() {
       setJob((j) => ({ ...j, stage, progress }));
 
     setJob({
-      status: 'running',
-      stage: 'decode',
-      progress: 4,
-      elapsed: 0,
-      error: null,
-      notice: null,
-      engineUsed: null,
-      outW: 0,
-      outH: 0,
-      outBytes: 0,
-      url: null,
+      status: 'running', stage: 'decode', progress: 4, elapsed: 0,
+      error: null, notice: null, engineUsed: null,
+      outW: 0, outH: 0, outBytes: 0, url: null,
     });
     sfx.select();
 
@@ -1477,31 +1411,23 @@ export default function DesktopStudioPage() {
         await yieldFrame();
         try {
           const mod = await import('@/lib/restore');
-          const blob: Blob = await mod.restoreImage(file, activeModel.key);
+          const blob: Blob = await mod.restoreImage(file, activeModel.id);
           const bmp = await createImageBitmap(blob);
-          if (abortRef.current) {
-            bmp.close();
-            throw new Error('cancelled');
-          }
-          setNeuralBitmap((old) => {
-            old?.close();
-            return bmp;
-          });
+          if (abortRef.current) { bmp.close(); throw new Error('cancelled'); }
+          setNeuralBitmap((old) => { old?.close(); return bmp; });
           setNeuralFor(cacheKey);
           base = bmp;
           engineUsed = 'neural';
           setStage('neural', 34);
         } catch (e) {
           if (abortRef.current) throw e;
-          notice =
-            'Neural weights unavailable on this device — completed with the local DSP chain instead.';
+          notice = 'Neural weights unavailable on this device — completed with the local DSP chain instead.';
           engineUsed = 'dsp';
           base = srcBitmap;
         }
       }
 
       if (abortRef.current) throw new Error('cancelled');
-
       setStage('upscale', 44);
       await yieldFrame();
 
@@ -1518,8 +1444,8 @@ export default function DesktopStudioPage() {
       work.height = th;
       const wctx = work.getContext('2d', { willReadFrequently: true });
       if (!wctx) throw new Error('Canvas context unavailable.');
-      drawUpscaled(wctx, base, base.width, base.height, tw, th);
 
+      drawUpscaled(wctx, base, base.width, base.height, tw, th);
       const img = wctx.getImageData(0, 0, tw, th);
 
       const passes: [string, number, () => void][] = [
@@ -1538,7 +1464,6 @@ export default function DesktopStudioPage() {
       }
 
       wctx.putImageData(img, 0, 0);
-
       setStage('encode', 96);
       await yieldFrame();
 
@@ -1560,7 +1485,6 @@ export default function DesktopStudioPage() {
       }
 
       if (abortRef.current) throw new Error('cancelled');
-
       if (resultUrlRef.current) URL.revokeObjectURL(resultUrlRef.current);
       const url = URL.createObjectURL(blob);
       resultUrlRef.current = url;
@@ -1588,18 +1512,12 @@ export default function DesktopStudioPage() {
 
       if (jobTimer.current) window.clearInterval(jobTimer.current);
       setJob({
-        status: 'done',
-        stage: 'encode',
-        progress: 100,
+        status: 'done', stage: 'encode', progress: 100,
         elapsed: performance.now() - started,
-        error: null,
-        notice,
-        engineUsed,
-        outW: work.width,
-        outH: work.height,
-        outBytes: blob.size,
-        url,
+        error: null, notice, engineUsed,
+        outW: work.width, outH: work.height, outBytes: blob.size, url,
       });
+
       sfx.success();
       toast(
         `Restored ${work.width}×${work.height} · ${formatBytes(blob.size)}${
@@ -1625,9 +1543,7 @@ export default function DesktopStudioPage() {
     }
   }, [srcBitmap, file, job.status, params, activeModel, neuralBitmap, neuralFor, sfx, toast]);
 
-  const cancelRun = useCallback(() => {
-    abortRef.current = true;
-  }, []);
+  const cancelRun = useCallback(() => { abortRef.current = true; }, []);
 
   const exportResult = useCallback(() => {
     if (!job.url) {
@@ -1650,13 +1566,10 @@ export default function DesktopStudioPage() {
       parts.push(`hqdn3d=${dn.toFixed(2)}:${dn.toFixed(2)}:${(dn * 1.8).toFixed(2)}:${(dn * 1.8).toFixed(2)}`);
     if (params.deband > 0) parts.push(`gradfun=${(0.6 + (params.deband / 100) * 1.6).toFixed(2)}:8`);
     if (params.contrast !== 0 || params.saturation !== 0)
-      parts.push(
-        `eq=contrast=${(1 + params.contrast / 100).toFixed(3)}:saturation=${(1 + params.saturation / 100).toFixed(3)}`
-      );
+      parts.push(`eq=contrast=${(1 + params.contrast / 100).toFixed(3)}:saturation=${(1 + params.saturation / 100).toFixed(3)}`);
     if (params.sharpen > 0) parts.push(`cas=${((params.sharpen / 100) * 0.8).toFixed(2)}`);
     if (params.grain > 0) parts.push(`noise=alls=${Math.round((params.grain / 100) * 14)}:allf=t`);
-    const scale =
-      params.scale === 1 ? '' : `scale=iw*${params.scale}:ih*${params.scale}:flags=lanczos+accurate_rnd`;
+    const scale = params.scale === 1 ? '' : `scale=iw*${params.scale}:ih*${params.scale}:flags=lanczos+accurate_rnd`;
     const chain = [scale, ...parts].filter(Boolean).join(',');
     return chain || 'null';
   }, [params]);
@@ -1697,25 +1610,15 @@ export default function DesktopStudioPage() {
     localStorage.removeItem('token');
     localStorage.removeItem('tier');
     setSession(null);
-    setSrcBitmap((b) => {
-      b?.close();
-      return null;
-    });
-    setNeuralBitmap((b) => {
-      b?.close();
-      return null;
-    });
+    setSrcBitmap((b) => { b?.close(); return null; });
+    setNeuralBitmap((b) => { b?.close(); return null; });
     setFile(null);
     sfx.select();
   }, [sfx]);
 
   const doInstall = useCallback(() => {
-    if (installEvt) {
-      installEvt.prompt();
-      sfx.select();
-    } else {
-      toast('Use your browser menu → Install ReaganXS.', 'info');
-    }
+    if (installEvt) { installEvt.prompt(); sfx.select(); }
+    else toast('Use your browser menu → Install ReaganXS.', 'info');
   }, [installEvt, sfx, toast]);
 
   /* shortcuts */
@@ -1744,19 +1647,14 @@ export default function DesktopStudioPage() {
       } else if (!typing && e.key === ' ') {
         e.preventDefault();
         setHolding(true);
-      } else if (!typing && !mod && ['1', '2', '3', '4'].includes(e.key)) {
+      } else if (!typing && !mod && ['1', '2', '3'].includes(e.key)) {
         const m = MODELS[Number(e.key) - 1];
-        if (m) {
-          patch({ model: m.id });
-          sfx.select();
-        }
+        if (m) { patch({ model: m.id }); sfx.select(); }
       } else if (!typing && e.key === '?') {
         setHelpOpen((v) => !v);
       }
     };
-    const onUp = (e: KeyboardEvent) => {
-      if (e.key === ' ') setHolding(false);
-    };
+    const onUp = (e: KeyboardEvent) => { if (e.key === ' ') setHolding(false); };
     window.addEventListener('keydown', onKey);
     window.addEventListener('keyup', onUp);
     return () => {
@@ -1771,6 +1669,7 @@ export default function DesktopStudioPage() {
     splitDrag.current = true;
     (e.target as HTMLElement).setPointerCapture(e.pointerId);
   };
+
   const onStageMove = (e: RPointerEvent<HTMLDivElement>) => {
     const rect = stageRef.current?.getBoundingClientRect();
     if (!rect) return;
@@ -1782,14 +1681,14 @@ export default function DesktopStudioPage() {
       setView((v) => ({ ...v, panX: d.px + (e.clientX - d.x), panY: d.py + (e.clientY - d.y) }));
     }
   };
-  const onStageUp = () => {
-    splitDrag.current = false;
-    panDrag.current = null;
-  };
+
+  const onStageUp = () => { splitDrag.current = false; panDrag.current = null; };
+
   const onStageDown = (e: RPointerEvent<HTMLDivElement>) => {
     if (view.zoom <= 1) return;
     panDrag.current = { x: e.clientX, y: e.clientY, px: view.panX, py: view.panY };
   };
+
   const onWheel = (e: React.WheelEvent) => {
     if (!e.ctrlKey && !e.metaKey) return;
     e.preventDefault();
@@ -1818,10 +1717,7 @@ export default function DesktopStudioPage() {
       <>
         <StyleBlock />
         <LockScreen
-          onSession={(s) => {
-            setSession(s);
-            toast(`Welcome, ${s.email}`, 'ok');
-          }}
+          onSession={(s) => { setSession(s); toast(`Welcome, ${s.email}`, 'ok'); }}
           sfx={sfx}
           muted={muted}
           onMute={() => setMuted((m) => !m)}
@@ -1888,10 +1784,7 @@ export default function DesktopStudioPage() {
               <button
                 key={p}
                 type="button"
-                onClick={() => {
-                  setPane(p);
-                  sfx.tick();
-                }}
+                onClick={() => { setPane(p); sfx.tick(); }}
                 className={`rounded-md px-2.5 py-1 text-[10.5px] font-medium capitalize transition ${
                   pane === p ? 'bg-[#f97316]/20 text-[#fdba74]' : 'text-[#8d7566]'
                 }`}
@@ -1922,10 +1815,7 @@ export default function DesktopStudioPage() {
           </button>
           <button
             type="button"
-            onClick={() => {
-              setMuted((m) => !m);
-              if (muted) sfx.select();
-            }}
+            onClick={() => { setMuted((m) => !m); if (muted) sfx.select(); }}
             aria-label={muted ? 'Unmute interface sound' : 'Mute interface sound'}
             className={`rounded-lg border p-1.5 transition ${
               muted
@@ -1996,7 +1886,7 @@ export default function DesktopStudioPage() {
             <Panel
               title="Model"
               icon={<IcoSpark size={13} />}
-              right={<span className="font-mono text-[10px] text-[#6d5a4e]">1–4</span>}
+              right={<span className="font-mono text-[10px] text-[#6d5a4e]">1–3</span>}
             >
               <div className="space-y-1.5">
                 {MODELS.map((m, i) => {
@@ -2005,10 +1895,7 @@ export default function DesktopStudioPage() {
                     <button
                       key={m.id}
                       type="button"
-                      onClick={() => {
-                        patch({ model: m.id });
-                        sfx.select();
-                      }}
+                      onClick={() => { patch({ model: m.id }); sfx.select(); }}
                       className={`w-full rounded-xl border p-2.5 text-left transition ${
                         on
                           ? 'border-[#f97316]/50 bg-gradient-to-r from-[#f97316]/12 to-[#c084fc]/[.07]'
@@ -2046,11 +1933,7 @@ export default function DesktopStudioPage() {
                     key={p.id}
                     type="button"
                     title={p.hint}
-                    onClick={() => {
-                      patch(p.patch);
-                      sfx.tick();
-                      toast(`Preset · ${p.name}`, 'info');
-                    }}
+                    onClick={() => { patch(p.patch); sfx.tick(); toast(`Preset · ${p.name}`, 'info'); }}
                     className="rounded-lg border border-white/[.07] bg-white/[.02] px-2 py-2 text-left text-[10.5px] font-medium text-[#c9b3a3] transition hover:border-[#c084fc]/40 hover:bg-[#c084fc]/[.08] hover:text-[#f7ece4]"
                   >
                     {p.name}
@@ -2066,11 +1949,7 @@ export default function DesktopStudioPage() {
                 history.length ? (
                   <button
                     type="button"
-                    onClick={() => {
-                      setHistory([]);
-                      sfx.tick();
-                      toast('Library cleared.', 'info');
-                    }}
+                    onClick={() => { setHistory([]); sfx.tick(); toast('Library cleared.', 'info'); }}
                     className="rounded p-1 text-[#6d5a4e] transition hover:text-[#fda4af]"
                     aria-label="Clear library"
                   >
@@ -2098,7 +1977,10 @@ export default function DesktopStudioPage() {
                       <button
                         type="button"
                         onClick={() => {
-                          setParams(h.params);
+                          setParams({
+                            ...h.params,
+                            model: isModelId(h.params.model) ? h.params.model : DEFAULT_MODEL,
+                          });
                           sfx.select();
                           toast(`Recalled settings from ${h.name}`, 'info');
                         }}
@@ -2111,10 +1993,7 @@ export default function DesktopStudioPage() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => {
-                          setHistory((all) => all.filter((x) => x.id !== h.id));
-                          sfx.tick();
-                        }}
+                        onClick={() => { setHistory((all) => all.filter((x) => x.id !== h.id)); sfx.tick(); }}
                         className="rounded p-1 text-[#6d5a4e] opacity-0 transition hover:text-[#fda4af] group-hover:opacity-100"
                         aria-label={`Remove ${h.name}`}
                       >
@@ -2147,15 +2026,11 @@ export default function DesktopStudioPage() {
               >
                 <IcoGrid size={13} /> Test chart
               </button>
-
               <span className="mx-1 h-5 w-px bg-white/10" />
-
               <Toggle label="Split" on={view.split > 2 && view.split < 98} icon={<IcoSplit size={12} />} onClick={() => { setView((v) => ({ ...v, split: v.split > 2 && v.split < 98 ? 100 : 50 })); sfx.tick(); }} />
               <Toggle label="Grid" on={view.grid} icon={<IcoGrid size={12} />} onClick={() => { setView((v) => ({ ...v, grid: !v.grid })); sfx.tick(); }} />
               <Toggle label="Checker" on={view.checker} icon={<IcoChecker size={12} />} onClick={() => { setView((v) => ({ ...v, checker: !v.checker })); sfx.tick(); }} />
-
               <span className="mx-1 hidden h-5 w-px bg-white/10 sm:block" />
-
               <div className="hidden items-center gap-1 sm:flex">
                 <button type="button" aria-label="Zoom out" onClick={() => setView((v) => ({ ...v, zoom: clamp(v.zoom * 0.85, 0.4, 6) }))} className="rounded-lg border border-white/10 bg-white/[.03] p-1.5 text-[#8d7566] transition hover:text-[#c9b3a3]">
                   <IcoZoomOut size={13} />
@@ -2170,7 +2045,6 @@ export default function DesktopStudioPage() {
                   <IcoFit size={13} />
                 </button>
               </div>
-
               <div className="ml-auto flex items-center gap-1.5">
                 {job.status === 'running' ? (
                   <button
@@ -2209,10 +2083,7 @@ export default function DesktopStudioPage() {
               onPointerLeave={onStageUp}
               onPointerDown={onStageDown}
               onWheel={onWheel}
-              onDragOver={(e) => {
-                e.preventDefault();
-                setDragOver(true);
-              }}
+              onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
               onDragLeave={() => setDragOver(false)}
               onDrop={(e) => {
                 e.preventDefault();
@@ -2285,9 +2156,7 @@ export default function DesktopStudioPage() {
                     />
                     <div
                       className="absolute inset-0 overflow-hidden rounded-lg"
-                      style={{
-                        clipPath: `inset(0 ${100 - (holding ? 0 : view.split)}% 0 0)`,
-                      }}
+                      style={{ clipPath: `inset(0 ${100 - (holding ? 0 : view.split)}% 0 0)` }}
                     >
                       <canvas
                         ref={afterRef}
@@ -2295,9 +2164,7 @@ export default function DesktopStudioPage() {
                         style={{ imageRendering: view.zoom > 2 ? 'pixelated' : 'auto' }}
                       />
                     </div>
-
                     {view.grid ? <div className="rx-grid pointer-events-none absolute inset-0 rounded-lg" /> : null}
-
                     <div className="pointer-events-none absolute inset-0 rounded-lg ring-1 ring-inset ring-white/15" />
 
                     {!holding && view.split > 2 && view.split < 98 ? (
@@ -2328,9 +2195,7 @@ export default function DesktopStudioPage() {
                         <div className="rx-scan pointer-events-none absolute inset-0 rounded-lg" />
                         <div className="pointer-events-none absolute inset-x-0 bottom-0 rounded-b-lg bg-black/70 px-3 py-2 backdrop-blur">
                           <div className="mb-1.5 flex items-center justify-between font-mono text-[10px]">
-                            <span className="uppercase tracking-widest text-[#fdba74]">
-                              {job.stage}
-                            </span>
+                            <span className="uppercase tracking-widest text-[#fdba74]">{job.stage}</span>
                             <span className="text-[#c9b3a3]">
                               {Math.round(job.progress)}% · {formatClock(job.elapsed)}
                             </span>
@@ -2365,7 +2230,10 @@ export default function DesktopStudioPage() {
             <div className="rx-scroll flex h-[52px] shrink-0 items-center gap-1.5 overflow-x-auto border-t border-white/[.06] bg-[#1a120d]/60 px-3">
               {STAGES.map((s) => {
                 const active = job.status === 'running' && job.stage === s;
-                const done = job.status === 'done' || (job.status === 'running' && STAGES.indexOf(job.stage as typeof STAGES[number]) > STAGES.indexOf(s));
+                const done =
+                  job.status === 'done' ||
+                  (job.status === 'running' &&
+                    STAGES.indexOf(job.stage as typeof STAGES[number]) > STAGES.indexOf(s));
                 const skipped = s === 'neural' && (params.engine === 'dsp' || job.engineUsed === 'dsp');
                 return (
                   <div
@@ -2429,10 +2297,7 @@ export default function DesktopStudioPage() {
                     <button
                       key={e}
                       type="button"
-                      onClick={() => {
-                        patch({ engine: e });
-                        sfx.select();
-                      }}
+                      onClick={() => { patch({ engine: e }); sfx.select(); }}
                       className={`rounded-lg border px-2 py-2 text-[11px] font-medium transition ${
                         params.engine === e
                           ? 'border-[#c084fc]/50 bg-[#c084fc]/12 text-[#d8b4fe]'
@@ -2448,7 +2313,6 @@ export default function DesktopStudioPage() {
                     ? `Runs ${activeModel.name} through ONNX Runtime Web, then shapes the result with the chain below. Falls back to DSP if weights are unavailable.`
                     : 'Pure canvas convolution chain — deterministic, instant, no model download.'}
                 </p>
-
                 <div>
                   <p className="mb-1.5 text-[11px] font-medium text-[#c9b3a3]">Upscale factor</p>
                   <div className="grid grid-cols-3 gap-1.5">
@@ -2456,10 +2320,7 @@ export default function DesktopStudioPage() {
                       <button
                         key={s}
                         type="button"
-                        onClick={() => {
-                          patch({ scale: s });
-                          sfx.tick();
-                        }}
+                        onClick={() => { patch({ scale: s }); sfx.tick(); }}
                         className={`rounded-lg border py-1.5 font-mono text-[11px] transition ${
                           params.scale === s
                             ? 'border-[#f97316]/50 bg-[#f97316]/12 text-[#fdba74]'
@@ -2492,10 +2353,7 @@ export default function DesktopStudioPage() {
                     <button
                       key={f}
                       type="button"
-                      onClick={() => {
-                        patch({ format: f });
-                        sfx.tick();
-                      }}
+                      onClick={() => { patch({ format: f }); sfx.tick(); }}
                       className={`rounded-lg border py-1.5 font-mono text-[10.5px] uppercase transition ${
                         params.format === f
                           ? 'border-[#a3e635]/45 bg-[#a3e635]/12 text-[#bef264]'
@@ -2506,22 +2364,11 @@ export default function DesktopStudioPage() {
                     </button>
                   ))}
                 </div>
-                <Slider
-                  label="Quality"
-                  value={params.quality}
-                  min={40}
-                  max={100}
-                  accent="#a3e635"
-                  onChange={(v) => patch({ quality: v })}
-                  onCommit={() => sfx.tick()}
-                />
+                <Slider label="Quality" value={params.quality} min={40} max={100} accent="#a3e635" onChange={(v) => patch({ quality: v })} onCommit={() => sfx.tick()} />
                 <Toggle
                   label="Size-gate to source"
                   on={params.optimize}
-                  onClick={() => {
-                    patch({ optimize: !params.optimize });
-                    sfx.tick();
-                  }}
+                  onClick={() => { patch({ optimize: !params.optimize }); sfx.tick(); }}
                   icon={<IcoBolt size={12} />}
                 />
                 <p className="text-[10px] leading-snug text-[#6d5a4e]">
@@ -2584,12 +2431,8 @@ export default function DesktopStudioPage() {
                     <div className="h-px bg-white/[.07]" />
                     <div className="flex justify-between text-[10.5px]">
                       <span className="text-[#8d7566]">Delta</span>
-                      <span
-                        className="font-mono font-semibold"
-                        style={{ color: delta <= 0 ? '#a3e635' : '#fbbf24' }}
-                      >
-                        {delta > 0 ? '+' : ''}
-                        {delta.toFixed(1)}%
+                      <span className="font-mono font-semibold" style={{ color: delta <= 0 ? '#a3e635' : '#fbbf24' }}>
+                        {delta > 0 ? '+' : ''}{delta.toFixed(1)}%
                       </span>
                     </div>
                     <div className="flex justify-between text-[10.5px]">
@@ -2708,7 +2551,7 @@ export default function DesktopStudioPage() {
                 ['⌘ / Ctrl + S', 'Export the current result'],
                 ['⌘ / Ctrl + R', 'Reset the filter chain'],
                 ['Space (hold)', 'Reveal the untouched source'],
-                ['1 – 4', 'Switch restoration model'],
+                ['1 – 3', 'Switch restoration model'],
                 ['⌘ / Ctrl + wheel', 'Zoom the stage'],
                 ['Esc', 'Cancel a run · close this panel'],
               ].map(([k, d]) => (
