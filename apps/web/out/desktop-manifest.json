@@ -1,0 +1,55 @@
+{
+  "id": "/desktop",
+  "name": "ReaganXS Studio",
+  "short_name": "RX Studio",
+  "description": "Windowed restoration studio — scenario-driven encoding, a live filter chain and on-device inference. Nothing is uploaded.",
+  "lang": "en",
+  "dir": "ltr",
+  "start_url": "/desktop?source=pwa",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#120d0a",
+  "theme_color": "#120d0a",
+  "categories": [
+    "photo",
+    "video",
+    "productivity",
+    "utilities"
+  ],
+  "prefer_related_applications": false,
+  "icons": [
+    {
+      "src": "/desktop-icon/any",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "/desktop-icon/maskable",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Scenario console",
+      "short_name": "Console",
+      "description": "Steer the ten routing scenarios and export the FFmpeg graph",
+      "url": "/console?source=shortcut"
+    },
+    {
+      "name": "Process a video",
+      "short_name": "Process",
+      "description": "Compress first, restore selectively on the worker",
+      "url": "/process?source=shortcut"
+    },
+    {
+      "name": "History",
+      "short_name": "History",
+      "description": "Past runs, savings cards and restore retries",
+      "url": "/history?source=shortcut"
+    }
+  ]
+}

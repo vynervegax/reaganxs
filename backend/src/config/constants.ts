@@ -50,17 +50,25 @@ export const MODEL_IDS = {
 } as const;
 
 export const MODEL_FILES: Record<string, string> = {
-  'rgt-webphoto': '4xRealWebPhoto_v2_rtg_s.pth',
-  'atd-webphoto': '4xRealWebPhoto_v3_atd.safetensors',
-  'rgt-s': 'RGT_S_x4.pth',
-  'atd-srx4': '003_ATD_SRx4_finetune.pth',
+  'real-web-photo-rgt-s': '4xRealWebPhoto_v2_rtg_s.onnx',
+  bhi: '4xBHI_realplksr_dysample_real.onnx',
+  dat2: '4xRealWebPhoto_v4_fp32_opset17.onnx',
+
+  // legacy aliases (keep so old job records still resolve)
+  'rgt-webphoto': '4xRealWebPhoto_v2_rtg_s.onnx',
+  'rgt-s': '4xRealWebPhoto_v2_rtg_s.onnx',
+  'atd-webphoto': '4xRealWebPhoto_v4_fp32_opset17.onnx',
+  'atd-srx4': '4xRealWebPhoto_v4_fp32_opset17.onnx',
 };
 
 export const MODEL_DISPLAY: Record<string, string> = {
-  'rgt-webphoto': 'Real Web Photo RGT',
-  'atd-webphoto': 'Real Web Photo ATD',
-  'rgt-s': 'RGT-S x4',
-  'atd-srx4': 'ATD SRx4 Finetune',
+  'real-web-photo-rgt-s': 'RGT-S',
+  bhi: 'BHI',
+  dat2: 'DAT2',
+  'rgt-webphoto': 'RGT-S',
+  'atd-webphoto': 'DAT2',
+  'rgt-s': 'RGT-S',
+  'atd-srx4': 'DAT2',
   'compression-only': 'Compression only',
 };
 

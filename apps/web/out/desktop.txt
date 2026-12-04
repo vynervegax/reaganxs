@@ -1,0 +1,67 @@
+1:"$Sreact.fragment"
+2:I[682,["177","static/chunks/app/layout-cf410be3af68efbe.js"],"default"]
+3:I[1808,["177","static/chunks/app/layout-cf410be3af68efbe.js"],"default"]
+4:I[558,[],""]
+5:I[2708,[],""]
+6:I[237,["177","static/chunks/app/layout-cf410be3af68efbe.js"],"Toaster"]
+8:I[6943,[],"ClientPageRoot"]
+9:I[271,["105","static/chunks/app/desktop/page-f41f01b938030d72.js"],"default"]
+c:I[3695,[],"OutletBoundary"]
+e:I[3695,[],"MetadataBoundary"]
+10:I[3695,[],"ViewportBoundary"]
+12:I[6041,[],""]
+:HL["/_next/static/media/e4af272ccee01ff0-s.p.woff2","font",{"crossOrigin":"","type":"font/woff2"}]
+:HL["/_next/static/css/d34b93f0280d95d4.css","style"]
+7:T793,
+        html, body { height: 100%; }
+        body {
+          margin: 0;
+          overflow: hidden;
+          overscroll-behavior: none;
+          background: #120d0a;
+        }
+        #__next, body > div:first-child { height: 100%; }
+
+        /* Installed shell: respect notches / rounded display corners */
+        html.rx-standalone body {
+          padding: env(safe-area-inset-top) env(safe-area-inset-right)
+                   env(safe-area-inset-bottom) env(safe-area-inset-left);
+        }
+
+        /* Window Controls Overlay — hand the title bar to the Studio chrome */
+        html.rx-wco .rx-root > header:first-of-type {
+          min-height: env(titlebar-area-height, 44px);
+          padding-left: max(12px, env(titlebar-area-x, 12px));
+          padding-right: calc(
+            100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 12px
+          );
+          -webkit-app-region: drag;
+          app-region: drag;
+        }
+        html.rx-wco .rx-root > header:first-of-type button,
+        html.rx-wco .rx-root > header:first-of-type a,
+        html.rx-wco .rx-root > header:first-of-type input,
+        html.rx-wco .rx-root > header:first-of-type [role="button"] {
+          -webkit-app-region: no-drag;
+          app-region: no-drag;
+        }
+
+        /* Scrollbars in the Studio's own language, everywhere on this route */
+        * { scrollbar-width: thin; scrollbar-color: #8a4f28 #150f0b; }
+        *::-webkit-scrollbar { width: 9px; height: 9px; }
+        *::-webkit-scrollbar-track { background: #150f0b; border-radius: 8px; }
+        *::-webkit-scrollbar-thumb {
+          background: linear-gradient(180deg, #8a4f28, #6b3f6d);
+          border-radius: 8px;
+          border: 2px solid #150f0b;
+        }
+        *::-webkit-scrollbar-thumb:hover {
+          background: linear-gradient(180deg, #f97316, #c084fc);
+        }
+        *::-webkit-scrollbar-corner { background: #150f0b; }
+      0:{"P":null,"b":"KioxxxbwC2Iicc2-SwBOG","p":"","c":["","desktop"],"i":false,"f":[[["",{"children":["desktop",{"children":["__PAGE__",{}]}]},"$undefined","$undefined",true],["",["$","$1","c",{"children":[[["$","link","0",{"rel":"stylesheet","href":"/_next/static/css/d34b93f0280d95d4.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}]],["$","html",null,{"lang":"en","className":"dark","children":["$","body",null,{"className":"__className_d8ebd1","children":[["$","$L2",null,{}],["$","div",null,{"className":"fixed right-4 top-4 z-50","children":["$","$L3",null,{}]}],["$","$L4",null,{"parallelRouterKey":"children","segmentPath":["children"],"error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L5",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":[[],[["$","title",null,{"children":"404: This page could not be found."}],["$","div",null,{"style":{"fontFamily":"system-ui,\"Segoe UI\",Roboto,Helvetica,Arial,sans-serif,\"Apple Color Emoji\",\"Segoe UI Emoji\"","height":"100vh","textAlign":"center","display":"flex","flexDirection":"column","alignItems":"center","justifyContent":"center"},"children":["$","div",null,{"children":[["$","style",null,{"dangerouslySetInnerHTML":{"__html":"body{color:#000;background:#fff;margin:0}.next-error-h1{border-right:1px solid rgba(0,0,0,.3)}@media (prefers-color-scheme:dark){body{color:#fff;background:#000}.next-error-h1{border-right:1px solid rgba(255,255,255,.3)}}"}}],["$","h1",null,{"className":"next-error-h1","style":{"display":"inline-block","margin":"0 20px 0 0","padding":"0 23px 0 0","fontSize":24,"fontWeight":500,"verticalAlign":"top","lineHeight":"49px"},"children":404}],["$","div",null,{"style":{"display":"inline-block"},"children":["$","h2",null,{"style":{"fontSize":14,"fontWeight":400,"lineHeight":"49px","margin":0},"children":"This page could not be found."}]}]]}]}]]],"forbidden":"$undefined","unauthorized":"$undefined"}],["$","$L6",null,{"position":"top-center","richColors":true,"closeButton":true,"theme":"dark"}]]}]}]]}],{"children":["desktop",["$","$1","c",{"children":[null,[["$","style",null,{"children":"$7"}],["$","div",null,{"className":"h-full w-full","children":["$","$L4",null,{"parallelRouterKey":"children","segmentPath":["children","desktop","children"],"error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L5",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":"$undefined","forbidden":"$undefined","unauthorized":"$undefined"}]}]]]}],{"children":["__PAGE__",["$","$1","c",{"children":[["$","$L8",null,{"Component":"$9","searchParams":{},"params":{},"promises":["$@a","$@b"]}],null,["$","$Lc",null,{"children":"$Ld"}]]}],{},null,false]},null,false]},[["$","div","l",{"className":"min-h-screen flex items-center justify-center","children":["$","div",null,{"className":"text-center","children":[["$","div",null,{"className":"animate-spin h-12 w-12 border-4 border-[#00ff9f] border-t-transparent rounded-full mx-auto mb-4"}],["$","p",null,{"className":"text-gray-400","children":"Loading ReaganXS..."}]]}]}],[],[]],false],["$","$1","h",{"children":[null,["$","$1","ckYge2ryn0CcqUq80hVGE",{"children":[["$","$Le",null,{"children":"$Lf"}],["$","$L10",null,{"children":"$L11"}],["$","meta",null,{"name":"next-size-adjust","content":""}]]}]]}],false]],"m":"$undefined","G":["$12","$undefined"],"s":false,"S":true}
+a:{}
+b:{}
+11:[["$","meta","0",{"name":"viewport","content":"width=device-width, initial-scale=1, viewport-fit=cover"}],["$","meta","1",{"name":"theme-color","content":"#120d0a"}],["$","meta","2",{"name":"color-scheme","content":"dark"}]]
+f:[["$","meta","0",{"charSet":"utf-8"}],["$","title","1",{"children":"ReaganXS — Compress Aggressively, Restore Intelligently"}],["$","meta","2",{"name":"description","content":"Hybrid edge–cloud video processing. Bandwidth-first. Power-aware. Royalty-free codecs only."}],["$","meta","3",{"name":"application-name","content":"ReaganXS Studio"}],["$","link","4",{"rel":"manifest","href":"/manifest.webmanifest","crossOrigin":"$undefined"}],["$","meta","5",{"name":"format-detection","content":"telephone=no"}],["$","meta","6",{"name":"mobile-web-app-capable","content":"yes"}],["$","meta","7",{"name":"apple-mobile-web-app-title","content":"ReaganXS"}],["$","meta","8",{"name":"apple-mobile-web-app-status-bar-style","content":"black-translucent"}],["$","link","9",{"rel":"icon","href":"/favicon-32.png","sizes":"32x32","type":"image/png"}],["$","link","10",{"rel":"apple-touch-icon","href":"/apple-touch-icon.png","sizes":"180x180","type":"image/png"}]]
+d:null

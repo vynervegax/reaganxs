@@ -1,6 +1,7 @@
 import { spawn } from 'child_process';
 import fs from 'fs';
 import path from 'path';
+import * as ort from 'onnxruntime-web';
 import {
   MODEL_FILES,
   MODELS_DIR,
@@ -28,11 +29,6 @@ export interface RestorationPlan {
   reason: string;
 }
 
-/**
- * Gate the scenario's restore intent against the savings actually achieved.
- * Scenarios 3 and 8 (large / slow-strong) demand more savings before we
- * spend the restore budget; the rest open at 35%.
- */
 export function planRestoration(
   decision: CompressionDecision,
   actualSavingsPercent: number,
@@ -57,7 +53,6 @@ export function planRestoration(
     };
   }
 
-  // Web stays on RGT-S only
   if (platform === 'web') {
     return {
       shouldRestore: true,
@@ -66,7 +61,6 @@ export function planRestoration(
     };
   }
 
-  // PWA / Tauri can use the heavier model chosen by the scenario
   return {
     shouldRestore: true,
     model: decision.restoreModel,
@@ -74,7 +68,6 @@ export function planRestoration(
   };
 }
 
-/** Accept both the scenario IDs and the legacy constant IDs. */
 const MODEL_ALIASES: Record<string, string> = {
   'real-web-photo-rgt-s': 'real-web-photo-rgt-s',
   'rgt-s': 'real-web-photo-rgt-s',
@@ -82,12 +75,71 @@ const MODEL_ALIASES: Record<string, string> = {
   bhi: 'bhi',
   '4x-bhi': 'bhi',
   dat2: 'dat2',
-  'atd-webphoto': 'atd-webphoto',
-  'atd-srx4': 'atd-srx4',
+  'atd-webphoto': 'dat2',
+  'atd-srx4': 'dat2',
 };
 
 function resolveModelId(modelId: string): string {
   return MODEL_ALIASES[modelId] || modelId;
+}
+
+/* ------------------------------------------------------------------ */
+/* ONNX helpers                                                        */
+/* ------------------------------------------------------------------ */
+
+const ONNX_IO: Record<string, { input: string; output: string }> = {
+  'real-web-photo-rgt-s': { input: 'input', output: 'output' },
+  bhi: { input: 'input', output: 'output' },
+  dat2: { input: 'input', output: 'output' },
+};
+
+async function runOnnxOnImage(
+  modelPath: string,
+  imagePath: string,
+  outPath: string,
+  modelId: string
+): Promise<void> {
+  const io = ONNX_IO[modelId] || ONNX_IO['real-web-photo-rgt-s'];
+  const session = await ort.InferenceSession.create(modelPath, {
+    executionProviders: ['wasm'],
+  });
+
+  const sharp = (await import('sharp')).default;
+  const img = sharp(imagePath);
+  const meta = await img.metadata();
+  const w = meta.width || 0;
+  const h = meta.height || 0;
+  if (!w || !h) throw new Error('Bad image dimensions');
+
+  const { data } = await img.raw().toBuffer({ resolveWithObject: true });
+  const float = new Float32Array(1 * 3 * h * w);
+  for (let i = 0; i < h * w; i++) {
+    float[i] = data[i * 3] / 255;
+    float[h * w + i] = data[i * 3 + 1] / 255;
+    float[2 * h * w + i] = data[i * 3 + 2] / 255;
+  }
+
+  const input = new ort.Tensor('float32', float, [1, 3, h, w]);
+  const results = await session.run({ [io.input]: input });
+  const outTensor = results[io.output];
+  if (!outTensor) throw new Error('No output tensor');
+
+  const outData = outTensor.data as Float32Array;
+  const outH = outTensor.dims[2] as number;
+  const outW = outTensor.dims[3] as number;
+  const rgba = Buffer.alloc(outH * outW * 3);
+
+  for (let i = 0; i < outH * outW; i++) {
+    rgba[i * 3] = Math.min(255, Math.max(0, outData[i] * 255));
+    rgba[i * 3 + 1] = Math.min(255, Math.max(0, outData[outH * outW + i] * 255));
+    rgba[i * 3 + 2] = Math.min(255, Math.max(0, outData[2 * outH * outW + i] * 255));
+  }
+
+  await sharp(rgba, { raw: { width: outW, height: outH, channels: 3 } })
+    .png()
+    .toFile(outPath);
+
+  await session.release();
 }
 
 /* ------------------------------------------------------------------ */
@@ -104,9 +156,7 @@ function run(args: string[], timeoutMs: number): Promise<void> {
     let err = '';
     const timer = setTimeout(() => {
       p.kill('SIGKILL');
-      reject(
-        new Error(`FFmpeg restore timed out after ${Math.round(timeoutMs / 1000)}s`)
-      );
+      reject(new Error(`FFmpeg restore timed out after ${Math.round(timeoutMs / 1000)}s`));
     }, timeoutMs);
 
     p.stderr.on('data', (d) => (err += d.toString()));
@@ -114,9 +164,7 @@ function run(args: string[], timeoutMs: number): Promise<void> {
     p.on('close', (code, signal) => {
       clearTimeout(timer);
       if (code === 0) return resolve();
-      if (signal === 'SIGKILL') {
-        return reject(new Error('FFmpeg restore killed (OOM or timeout)'));
-      }
+      if (signal === 'SIGKILL') return reject(new Error('FFmpeg restore killed (OOM or timeout)'));
       reject(new Error(err.slice(-2500) || `FFmpeg exited ${code}`));
     });
 
@@ -128,19 +176,9 @@ function run(args: string[], timeoutMs: number): Promise<void> {
 }
 
 function fileSize(p: string): number {
-  try {
-    return fs.statSync(p).size;
-  } catch {
-    return 0;
-  }
+  try { return fs.statSync(p).size; } catch { return 0; }
 }
 
-/**
- * Restore input is normally our own compressed file (audio already Opus 96k).
- * Copying avoids a second lossy generation. Anything that is NOT Opus
- * (e.g. AAC from a client-side skipCompress upload) is re-encoded to libopus
- * so no encumbered audio can reach the delivered output.
- */
 function probeAudioCodec(inputPath: string): Promise<string | null> {
   return new Promise((resolve) => {
     const p = spawn('ffprobe', [
@@ -150,22 +188,11 @@ function probeAudioCodec(inputPath: string): Promise<string | null> {
       '-of', 'default=noprint_wrappers=1:nokey=1',
       inputPath,
     ]);
-
     let out = '';
-    const timer = setTimeout(() => {
-      p.kill('SIGKILL');
-      resolve(null);
-    }, 10_000);
-
+    const timer = setTimeout(() => { p.kill('SIGKILL'); resolve(null); }, 10_000);
     p.stdout.on('data', (d) => (out += d.toString()));
-    p.on('close', () => {
-      clearTimeout(timer);
-      resolve(out.trim() || null);
-    });
-    p.on('error', () => {
-      clearTimeout(timer);
-      resolve(null);
-    });
+    p.on('close', () => { clearTimeout(timer); resolve(out.trim() || null); });
+    p.on('error', () => { clearTimeout(timer); resolve(null); });
   });
 }
 
@@ -175,11 +202,6 @@ async function audioArgs(inputPath: string): Promise<string[]> {
   return ['-c:a', 'libopus', '-b:a', '96k', '-ac', '2', '-ar', '48000'];
 }
 
-/**
- * Full-timeline restore encode.
- * Speed rule: if AV1 times out or fails, do NOT run another full VP9 pass —
- * throw so the worker switches to partial frames.
- */
 async function encodeAv1OrVp9(
   inputPath: string,
   outPath: string,
@@ -216,11 +238,7 @@ async function encodeAv1OrVp9(
   throw new Error('Full restore AV1 produced empty output');
 }
 
-async function enhanceFramePng(
-  src: string,
-  dest: string,
-  maxWidth: number
-): Promise<void> {
+async function enhanceFramePng(src: string, dest: string, maxWidth: number): Promise<void> {
   const vfA = [
     `scale='min(${maxWidth},iw)':-2:flags=lanczos+accurate_rnd`,
     'hqdn3d=1.4:1.4:2.6:2.6',
@@ -231,16 +249,13 @@ async function enhanceFramePng(
   try {
     await run(['-i', src, '-vf', vfA, dest], FRAME_TIMEOUT_MS);
     if (fileSize(dest) > 0) return;
-  } catch {
-    /* fall through */
-  }
+  } catch { /* fall through */ }
 
   const vfB = [
     `scale='min(${maxWidth},iw)':-2:flags=lanczos+accurate_rnd`,
     'hqdn3d=1.1:1.1:2:2',
     'unsharp=5:5:0.85:5:5:0.4',
   ].join(',');
-
   await run(['-i', src, '-vf', vfB, dest], FRAME_TIMEOUT_MS);
 }
 
@@ -268,10 +283,7 @@ export const restorationService = {
 
   weightPath(modelId: string) {
     const id = resolveModelId(modelId);
-    return path.join(
-      MODELS_DIR,
-      MODEL_FILES[id] || MODEL_FILES['real-web-photo-rgt-s'] || ''
-    );
+    return path.join(MODELS_DIR, MODEL_FILES[id] || MODEL_FILES['real-web-photo-rgt-s'] || '');
   },
 
   displayName(modelId: string) {
@@ -279,21 +291,12 @@ export const restorationService = {
     return MODEL_DISPLAY[id] || modelId;
   },
 
-  async restore(
-    inputPath: string,
-    model: string,
-    opts: RestoreOptions = {}
-  ): Promise<string> {
-    if (!fs.existsSync(inputPath)) {
-      throw new Error(`Restore input missing: ${inputPath}`);
-    }
+  async restore(inputPath: string, model: string, opts: RestoreOptions = {}): Promise<string> {
+    if (!fs.existsSync(inputPath)) throw new Error(`Restore input missing: ${inputPath}`);
 
     const dir = path.dirname(inputPath);
     const stem = path.basename(inputPath, path.extname(inputPath));
-    const outPath = path.join(
-      dir,
-      `${stem}_restored_${model.replace(/[^\w.-]+/g, '_')}.mp4`
-    );
+    const outPath = path.join(dir, `${stem}_restored_${model.replace(/[^\w.-]+/g, '_')}.mp4`);
 
     try {
       await this.runModelWorker(inputPath, outPath, model, opts);
@@ -302,39 +305,89 @@ export const restorationService = {
       await this.ffmpegEnhance(inputPath, outPath, opts);
     }
 
-    if (fileSize(outPath) === 0) {
-      throw new Error('Restoration produced empty output');
-    }
+    if (fileSize(outPath) === 0) throw new Error('Restoration produced empty output');
     return outPath;
   },
 
   async runModelWorker(
-    _input: string,
-    _out: string,
+    inputPath: string,
+    outPath: string,
     model: string,
-    _opts: RestoreOptions
+    opts: RestoreOptions
   ): Promise<void> {
     const weights = this.weightPath(model);
     if (!weights || !fs.existsSync(weights)) {
       throw new Error(`Weight missing: ${weights}`);
     }
-    throw new Error(`Model worker not configured for ${model}`);
+
+    const modelId = resolveModelId(model);
+    const workDir = path.join(path.dirname(outPath), `onnx_${Date.now()}`);
+    const framesIn = path.join(workDir, 'in');
+    const framesOut = path.join(workDir, 'out');
+    fs.mkdirSync(framesIn, { recursive: true });
+    fs.mkdirSync(framesOut, { recursive: true });
+
+    const maxFrames = opts.maxSeconds ? Math.min(60, opts.maxSeconds * 2) : 6;
+    const pattern = path.join(framesIn, 'frame_%04d.png');
+
+    await run(
+      [
+        '-i', inputPath,
+        '-vf', `fps=1,scale='min(720,iw)':-2`,
+        '-frames:v', String(maxFrames),
+        pattern,
+      ],
+      60_000
+    );
+
+    const inputs = fs.readdirSync(framesIn).filter((f) => f.endsWith('.png')).sort();
+    if (inputs.length === 0) throw new Error('No frames extracted');
+
+    for (const name of inputs) {
+      const src = path.join(framesIn, name);
+      const dest = path.join(framesOut, name);
+      try {
+        await runOnnxOnImage(weights, src, dest, modelId);
+      } catch (e) {
+        console.warn('[onnx] frame failed', name, e);
+        fs.copyFileSync(src, dest);
+      }
+    }
+
+    const listFile = path.join(workDir, 'list.txt');
+    const list = fs
+      .readdirSync(framesOut)
+      .filter((f) => f.endsWith('.png'))
+      .sort()
+      .map((f) => `file '${path.join(framesOut, f)}'`)
+      .join('\n');
+    fs.writeFileSync(listFile, list);
+
+    await run(
+      [
+        '-f', 'concat', '-safe', '0',
+        '-r', '2',
+        '-i', listFile,
+        '-c:v', 'libsvtav1',
+        '-preset', '8',
+        '-crf', '28',
+        '-pix_fmt', 'yuv420p',
+        '-an',
+        outPath,
+      ],
+      FULL_RESTORE_TIMEOUT_MS
+    );
+
+    try { fs.rmSync(workDir, { recursive: true, force: true }); } catch {}
   },
 
-  async ffmpegEnhance(
-    inputPath: string,
-    outPath: string,
-    opts: RestoreOptions = {}
-  ): Promise<void> {
+  async ffmpegEnhance(inputPath: string, outPath: string, opts: RestoreOptions = {}): Promise<void> {
     let source = inputPath;
     const workDir = path.dirname(outPath);
 
     if (opts.maxSeconds && opts.maxSeconds > 0) {
       const slice = path.join(workDir, `slice_${Date.now()}.mp4`);
-      await run(
-        ['-t', String(opts.maxSeconds), '-i', inputPath, '-c', 'copy', slice],
-        FRAME_TIMEOUT_MS
-      );
+      await run(['-t', String(opts.maxSeconds), '-i', inputPath, '-c', 'copy', slice], FRAME_TIMEOUT_MS);
       source = slice;
     }
 
@@ -343,47 +396,21 @@ export const restorationService = {
     const strong = !isDemo && (opts.savingsPercent ?? 0) > 40;
 
     const vf = isDemo
-      ? [
-          `scale='min(${maxWidth},iw)':-2:flags=lanczos+accurate_rnd`,
-          'hqdn3d=1.2:1.2:2.2:2.2',
-          'eq=contrast=1.03:saturation=1.02',
-          'unsharp=5:5:0.9:5:5:0.45',
-        ].join(',')
+      ? [`scale='min(${maxWidth},iw)':-2:flags=lanczos+accurate_rnd`, 'hqdn3d=1.2:1.2:2.2:2.2', 'eq=contrast=1.03:saturation=1.02', 'unsharp=5:5:0.9:5:5:0.45'].join(',')
       : strong
-      ? [
-          `scale='min(${maxWidth},iw)':-2:flags=lanczos+accurate_rnd`,
-          'hqdn3d=1.6:1.6:3:3',
-          'eq=contrast=1.05:saturation=1.04',
-          'unsharp=5:5:1.15:5:5:0.55',
-        ].join(',')
-      : [
-          `scale='min(${maxWidth},iw)':-2:flags=lanczos+accurate_rnd`,
-          'hqdn3d=1.3:1.3:2.5:2.5',
-          'eq=contrast=1.04:saturation=1.03',
-          'unsharp=5:5:0.95:5:5:0.5',
-        ].join(',');
+      ? [`scale='min(${maxWidth},iw)':-2:flags=lanczos+accurate_rnd`, 'hqdn3d=1.6:1.6:3:3', 'eq=contrast=1.05:saturation=1.04', 'unsharp=5:5:1.15:5:5:0.55'].join(',')
+      : [`scale='min(${maxWidth},iw)':-2:flags=lanczos+accurate_rnd`, 'hqdn3d=1.3:1.3:2.5:2.5', 'eq=contrast=1.04:saturation=1.03', 'unsharp=5:5:0.95:5:5:0.5'].join(',');
 
-    console.log(
-      `[restore] enhance variant=${isDemo ? 'demo' : strong ? 'strong' : 'normal'} ` +
-      `savings=${(opts.savingsPercent ?? 0).toFixed(1)}%`
-    );
-
+    console.log(`[restore] enhance variant=${isDemo ? 'demo' : strong ? 'strong' : 'normal'} savings=${(opts.savingsPercent ?? 0).toFixed(1)}%`);
     await encodeAv1OrVp9(source, outPath, vf);
   },
 
   async restorePartialFrames(
     compressedPath: string,
     model: string,
-    opts: {
-      frameCount?: number;
-      maxWidth?: number;
-      savingsPercent?: number;
-      tier?: string;
-    } = {}
+    opts: { frameCount?: number; maxWidth?: number; savingsPercent?: number; tier?: string } = {}
   ): Promise<PartialFrameResult> {
-    if (!fs.existsSync(compressedPath)) {
-      throw new Error(`Partial restore input missing: ${compressedPath}`);
-    }
+    if (!fs.existsSync(compressedPath)) throw new Error(`Partial restore input missing: ${compressedPath}`);
 
     const frameCount = opts.frameCount ?? 2;
     const maxWidth = opts.maxWidth ?? 720;
@@ -396,7 +423,6 @@ export const restorationService = {
     fs.mkdirSync(framesOut, { recursive: true });
 
     const patternIn = path.join(framesIn, 'frame_%03d.png');
-
     const extractArgs = (seek?: string): string[] => [
       ...(seek ? ['-ss', seek] : []),
       '-i', compressedPath,
@@ -406,130 +432,51 @@ export const restorationService = {
     ];
 
     const readFrames = (): string[] =>
-      fs
-        .readdirSync(framesIn)
-        .filter((f) => f.endsWith('.png'))
-        .sort()
-        .map((f) => path.join(framesIn, f));
+      fs.readdirSync(framesIn).filter((f) => f.endsWith('.png')).sort().map((f) => path.join(framesIn, f));
 
-    // Skip the first second — t=0 is often black/fade-in (poor showcase frame)
-    try {
-      await run(extractArgs('1'), PARTIAL_EXTRACT_TIMEOUT_MS);
-    } catch {
-      /* very short clip or seek issue — retry from t=0 below */
-    }
-
+    try { await run(extractArgs('1'), PARTIAL_EXTRACT_TIMEOUT_MS); } catch {}
     let inputs = readFrames();
     if (inputs.length === 0) {
       await run(extractArgs(), PARTIAL_EXTRACT_TIMEOUT_MS);
       inputs = readFrames();
     }
-
-    if (inputs.length === 0) {
-      throw new Error('No frames extracted for partial restore');
-    }
+    if (inputs.length === 0) throw new Error('No frames extracted for partial restore');
 
     const framePaths: string[] = [];
-
     for (let i = 0; i < inputs.length; i++) {
       const src = inputs[i];
-      const dest = path.join(
-        framesOut,
-        `restored_${String(i).padStart(3, '0')}.png`
-      );
-
-      try {
-        await enhanceFramePng(src, dest, maxWidth);
-      } catch {
-        try {
-          fs.copyFileSync(src, dest);
-        } catch {
-          continue;
-        }
-      }
-
-      if (fs.existsSync(dest) && fileSize(dest) > 0) {
-        framePaths.push(dest);
-      }
+      const dest = path.join(framesOut, `restored_${String(i).padStart(3, '0')}.png`);
+      try { await enhanceFramePng(src, dest, maxWidth); } catch { try { fs.copyFileSync(src, dest); } catch { continue; } }
+      if (fs.existsSync(dest) && fileSize(dest) > 0) framePaths.push(dest);
     }
+    if (framePaths.length === 0) throw new Error('Partial restore produced no frames');
 
-    if (framePaths.length === 0) {
-      throw new Error('Partial restore produced no frames');
-    }
-
-    return {
-      mode: 'partial-frames',
-      framePaths,
-      frameCount: framePaths.length,
-      workDir,
-      model,
-    };
+    return { mode: 'partial-frames', framePaths, frameCount: framePaths.length, workDir, model };
   },
 
-  async framesToPreviewClip(
-    framePaths: string[],
-    outPath: string,
-    fps = 2
-  ): Promise<string> {
-    if (framePaths.length === 0) {
-      throw new Error('No frames for preview clip');
-    }
+  async framesToPreviewClip(framePaths: string[], outPath: string, fps = 2): Promise<string> {
+    if (framePaths.length === 0) throw new Error('No frames for preview clip');
 
-    const listFile = path.join(
-      path.dirname(outPath),
-      `concat_${Date.now()}.txt`
-    );
-    const body = framePaths
-      .map((p) => `file '${p.replace(/'/g, `'\\''`)}'`)
-      .join('\n');
+    const listFile = path.join(path.dirname(outPath), `concat_${Date.now()}.txt`);
+    const body = framePaths.map((p) => `file '${p.replace(/'/g, `'\\''`)}'`).join('\n');
     fs.writeFileSync(listFile, body);
 
     const raw = outPath.replace(/(\.\w+)?$/, '_raw.mp4');
-
     try {
       await run(
-        [
-          '-f', 'concat', '-safe', '0',
-          '-r', String(fps),
-          '-i', listFile,
-          '-c:v', 'libsvtav1',
-          '-preset', '10',
-          '-crf', '28',
-          '-svtav1-params', 'lp=1:tune=0',
-          '-threads', '2',
-          '-an',
-          raw,
-        ],
+        ['-f', 'concat', '-safe', '0', '-r', String(fps), '-i', listFile, '-c:v', 'libsvtav1', '-preset', '10', '-crf', '28', '-svtav1-params', 'lp=1:tune=0', '-threads', '2', '-an', raw],
         PARTIAL_EXTRACT_TIMEOUT_MS
       );
     } catch {
       await run(
-        [
-          '-f', 'concat', '-safe', '0',
-          '-r', String(fps),
-          '-i', listFile,
-          '-c:v', 'libvpx-vp9',
-          '-crf', '28',
-          '-b:v', '0',
-          '-cpu-used', '5',
-          '-an',
-          raw,
-        ],
+        ['-f', 'concat', '-safe', '0', '-r', String(fps), '-i', listFile, '-c:v', 'libvpx-vp9', '-crf', '28', '-b:v', '0', '-cpu-used', '5', '-an', raw],
         PARTIAL_EXTRACT_TIMEOUT_MS
       );
     }
 
-    if (fileSize(raw) === 0) {
-      throw new Error('Preview clip empty');
-    }
+    if (fileSize(raw) === 0) throw new Error('Preview clip empty');
     fs.renameSync(raw, outPath);
-
-    try {
-      fs.unlinkSync(listFile);
-    } catch {
-      /* ignore */
-    }
-
+    try { fs.unlinkSync(listFile); } catch {}
     return outPath;
   },
 };

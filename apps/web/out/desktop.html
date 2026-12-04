@@ -1,0 +1,150 @@
+<!DOCTYPE html><html lang="en" class="dark"><head><meta charSet="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/><link rel="preload" href="/_next/static/media/e4af272ccee01ff0-s.p.woff2" as="font" crossorigin="" type="font/woff2"/><link rel="stylesheet" href="/_next/static/css/d34b93f0280d95d4.css" data-precedence="next"/><link rel="preload" as="script" fetchPriority="low" href="/_next/static/chunks/webpack-50e235135540852d.js"/><script src="/_next/static/chunks/3e07a644-4a123cd692a15aba.js" async=""></script><script src="/_next/static/chunks/603-01508357c0c414be.js" async=""></script><script src="/_next/static/chunks/main-app-77952190495f2a66.js" async=""></script><script src="/_next/static/chunks/app/layout-cf410be3af68efbe.js" async=""></script><script src="/_next/static/chunks/app/desktop/page-f41f01b938030d72.js" async=""></script><meta name="next-size-adjust" content=""/><meta name="theme-color" content="#120d0a"/><meta name="color-scheme" content="dark"/><title>ReaganXS — Compress Aggressively, Restore Intelligently</title><meta name="description" content="Hybrid edge–cloud video processing. Bandwidth-first. Power-aware. Royalty-free codecs only."/><meta name="application-name" content="ReaganXS Studio"/><link rel="manifest" href="/manifest.webmanifest"/><meta name="format-detection" content="telephone=no"/><meta name="mobile-web-app-capable" content="yes"/><meta name="apple-mobile-web-app-title" content="ReaganXS"/><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/><link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png"/><link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180" type="image/png"/><script src="/_next/static/chunks/polyfills-42372ed130431b0a.js" noModule=""></script></head><body class="__className_d8ebd1"><div class="fixed right-4 top-4 z-50"></div><!--$--><style>
+        html, body { height: 100%; }
+        body {
+          margin: 0;
+          overflow: hidden;
+          overscroll-behavior: none;
+          background: #120d0a;
+        }
+        #__next, body > div:first-child { height: 100%; }
+
+        /* Installed shell: respect notches / rounded display corners */
+        html.rx-standalone body {
+          padding: env(safe-area-inset-top) env(safe-area-inset-right)
+                   env(safe-area-inset-bottom) env(safe-area-inset-left);
+        }
+
+        /* Window Controls Overlay — hand the title bar to the Studio chrome */
+        html.rx-wco .rx-root > header:first-of-type {
+          min-height: env(titlebar-area-height, 44px);
+          padding-left: max(12px, env(titlebar-area-x, 12px));
+          padding-right: calc(
+            100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 12px
+          );
+          -webkit-app-region: drag;
+          app-region: drag;
+        }
+        html.rx-wco .rx-root > header:first-of-type button,
+        html.rx-wco .rx-root > header:first-of-type a,
+        html.rx-wco .rx-root > header:first-of-type input,
+        html.rx-wco .rx-root > header:first-of-type [role="button"] {
+          -webkit-app-region: no-drag;
+          app-region: no-drag;
+        }
+
+        /* Scrollbars in the Studio's own language, everywhere on this route */
+        * { scrollbar-width: thin; scrollbar-color: #8a4f28 #150f0b; }
+        *::-webkit-scrollbar { width: 9px; height: 9px; }
+        *::-webkit-scrollbar-track { background: #150f0b; border-radius: 8px; }
+        *::-webkit-scrollbar-thumb {
+          background: linear-gradient(180deg, #8a4f28, #6b3f6d);
+          border-radius: 8px;
+          border: 2px solid #150f0b;
+        }
+        *::-webkit-scrollbar-thumb:hover {
+          background: linear-gradient(180deg, #f97316, #c084fc);
+        }
+        *::-webkit-scrollbar-corner { background: #150f0b; }
+      </style><div class="h-full w-full"><div class="rx-root grid h-full w-full place-items-center bg-[#120d0a] text-[#c9b3a3]"><div class="flex flex-col items-center gap-3"><div class="h-8 w-8 animate-spin rounded-full border-2 border-[#f97316] border-t-transparent"></div><p class="font-mono text-[11px] tracking-widest">INITIALISING STUDIO…</p></div><style>
+      .rx-root, .rx-root * { box-sizing: border-box; }
+      .rx-root {
+        font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+        -webkit-font-smoothing: antialiased;
+        overscroll-behavior: none;
+      }
+      .rx-root :focus-visible {
+        outline: 2px solid #f97316;
+        outline-offset: 2px;
+        border-radius: 6px;
+      }
+      .rx-scroll { scrollbar-width: thin; scrollbar-color: #6b4a33 #1a120d; }
+      .rx-scroll::-webkit-scrollbar { width: 9px; height: 9px; }
+      .rx-scroll::-webkit-scrollbar-track { background: #150f0b; border-radius: 8px; }
+      .rx-scroll::-webkit-scrollbar-thumb {
+        background: linear-gradient(180deg,#8a4f28,#6b3f6d);
+        border-radius: 8px;
+        border: 2px solid #150f0b;
+      }
+      .rx-scroll::-webkit-scrollbar-thumb:hover {
+        background: linear-gradient(180deg,#f97316,#c084fc);
+      }
+      .rx-scroll::-webkit-scrollbar-corner { background: #150f0b; }
+
+      .rx-range {
+        -webkit-appearance: none; appearance: none;
+        width: 100%; height: 18px; background: transparent; cursor: pointer; display: block;
+      }
+      .rx-range::-webkit-slider-runnable-track {
+        height: 4px; border-radius: 999px;
+        background: linear-gradient(90deg, var(--accent) 0%, var(--accent) var(--pct), rgba(255,255,255,.09) var(--pct), rgba(255,255,255,.09) 100%);
+      }
+      .rx-range::-moz-range-track {
+        height: 4px; border-radius: 999px;
+        background: linear-gradient(90deg, var(--accent) 0%, var(--accent) var(--pct), rgba(255,255,255,.09) var(--pct), rgba(255,255,255,.09) 100%);
+      }
+      .rx-range::-webkit-slider-thumb {
+        -webkit-appearance: none; appearance: none;
+        width: 13px; height: 13px; margin-top: -4.5px; border-radius: 50%;
+        background: #f7ece4; border: 2px solid var(--accent);
+        box-shadow: 0 0 0 3px rgba(0,0,0,.35), 0 0 10px var(--accent);
+        transition: transform .12s ease;
+      }
+      .rx-range::-moz-range-thumb {
+        width: 13px; height: 13px; border-radius: 50%;
+        background: #f7ece4; border: 2px solid var(--accent);
+        box-shadow: 0 0 0 3px rgba(0,0,0,.35), 0 0 10px var(--accent);
+      }
+      .rx-range:hover::-webkit-slider-thumb { transform: scale(1.18); }
+      .rx-range:active::-webkit-slider-thumb { transform: scale(1.05); }
+
+      .rx-checker {
+        background-color: #100c09;
+        background-image:
+          linear-gradient(45deg, rgba(255,255,255,.028) 25%, transparent 25%),
+          linear-gradient(-45deg, rgba(255,255,255,.028) 25%, transparent 25%),
+          linear-gradient(45deg, transparent 75%, rgba(255,255,255,.028) 75%),
+          linear-gradient(-45deg, transparent 75%, rgba(255,255,255,.028) 75%);
+        background-size: 22px 22px;
+        background-position: 0 0, 0 11px, 11px -11px, -11px 0;
+      }
+      .rx-stage { background-color: #100c09; }
+      .rx-grid {
+        background-image:
+          linear-gradient(rgba(249,115,22,.22) 1px, transparent 1px),
+          linear-gradient(90deg, rgba(249,115,22,.22) 1px, transparent 1px),
+          linear-gradient(rgba(192,132,252,.14) 1px, transparent 1px),
+          linear-gradient(90deg, rgba(192,132,252,.14) 1px, transparent 1px);
+        background-size: 25% 25%, 25% 25%, 5% 5%, 5% 5%;
+      }
+      .rx-scan::after {
+        content: ''; position: absolute; inset: 0;
+        background: linear-gradient(180deg, transparent 0%, rgba(249,115,22,.30) 48%, rgba(232,121,249,.22) 52%, transparent 100%);
+        height: 34%;
+        animation: rx-sweep 1.5s cubic-bezier(.45,0,.55,1) infinite;
+      }
+      @keyframes rx-sweep {
+        0% { transform: translateY(-40%); opacity: 0; }
+        18% { opacity: 1; }
+        82% { opacity: 1; }
+        100% { transform: translateY(300%); opacity: 0; }
+      }
+      .rx-ring { animation: rx-pulse 3.3s ease-out infinite; }
+      @keyframes rx-pulse {
+        0% { transform: scale(.55); opacity: 0; }
+        22% { opacity: .85; }
+        100% { transform: scale(1.5); opacity: 0; }
+      }
+      .rx-toast { animation: rx-rise .26s cubic-bezier(.2,.9,.3,1); }
+      @keyframes rx-rise {
+        from { transform: translateY(9px); opacity: 0; }
+        to { transform: translateY(0); opacity: 1; }
+      }
+      .rx-grain {
+        opacity: .045; mix-blend-mode: overlay;
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .rx-ring, .rx-scan::after, .rx-toast { animation: none !important; }
+        .rx-root * { transition-duration: .01ms !important; }
+      }
+    </style></div></div><!--/$--><section aria-label="Notifications alt+T" tabindex="-1" aria-live="polite" aria-relevant="additions text" aria-atomic="false"></section><script src="/_next/static/chunks/webpack-50e235135540852d.js" async=""></script><script>(self.__next_f=self.__next_f||[]).push([0])</script><script>self.__next_f.push([1,"1:\"$Sreact.fragment\"\n2:I[682,[\"177\",\"static/chunks/app/layout-cf410be3af68efbe.js\"],\"default\"]\n3:I[1808,[\"177\",\"static/chunks/app/layout-cf410be3af68efbe.js\"],\"default\"]\n4:I[558,[],\"\"]\n5:I[2708,[],\"\"]\n6:I[237,[\"177\",\"static/chunks/app/layout-cf410be3af68efbe.js\"],\"Toaster\"]\n8:I[6943,[],\"ClientPageRoot\"]\n9:I[271,[\"105\",\"static/chunks/app/desktop/page-f41f01b938030d72.js\"],\"default\"]\nc:I[3695,[],\"OutletBoundary\"]\ne:I[3695,[],\"MetadataBoundary\"]\n10:I[3695,[],\"ViewportBoundary\"]\n12:I[6041,[],\"\"]\n:HL[\"/_next/static/media/e4af272ccee01ff0-s.p.woff2\",\"font\",{\"crossOrigin\":\"\",\"type\":\"font/woff2\"}]\n:HL[\"/_next/static/css/d34b93f0280d95d4.css\",\"style\"]\n7:T793,\n        html, body { height: 100%; }\n        body {\n          margin: 0;\n          overflow: hidden;\n          overscroll-behavior: none;\n          background: #120d0a;\n        }\n        #__next, body \u003e div:first-child { height: 100%; }\n\n        /* Installed shell: respect notches / rounded display corners */\n        html.rx-standalone body {\n          padding: env(safe-area-inset-top) env(safe-area-inset-right)\n                   env(safe-area-inset-bottom) env(safe-area-inset-left);\n        }\n\n        /* Window Controls Overlay — hand the title bar to the Studio chrome */\n        html.rx-wco .rx-root \u003e header:first-of-type {\n          min-height: env(titlebar-area-height, 44px);\n          padding-left: max(12px, env(titlebar-area-x, 12px));\n          padding-right: calc(\n            100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 12px\n          );\n          -webkit-app-region: drag;\n          app-region: drag;\n        }\n        html.rx-wco .rx-root \u003e header:first-of-type button,\n        html.rx-wco .rx-root \u003e header:first-of-type a,\n        html.rx-wco .rx-root \u003e header:first-of-type input,\n        html.rx-wco .rx-root \u003e header:first-of-type [role=\"button\"] {\n          -webkit-app-region: no-drag;\n          app-region: no-drag;\n        }\n\n        /* Scrollbars in the Studio's own language, everywhere on this route */\n        * { scrollbar-wi"])</script><script>self.__next_f.push([1,"dth: thin; scrollbar-color: #8a4f28 #150f0b; }\n        *::-webkit-scrollbar { width: 9px; height: 9px; }\n        *::-webkit-scrollbar-track { background: #150f0b; border-radius: 8px; }\n        *::-webkit-scrollbar-thumb {\n          background: linear-gradient(180deg, #8a4f28, #6b3f6d);\n          border-radius: 8px;\n          border: 2px solid #150f0b;\n        }\n        *::-webkit-scrollbar-thumb:hover {\n          background: linear-gradient(180deg, #f97316, #c084fc);\n        }\n        *::-webkit-scrollbar-corner { background: #150f0b; }\n      "])</script><script>self.__next_f.push([1,"0:{\"P\":null,\"b\":\"KioxxxbwC2Iicc2-SwBOG\",\"p\":\"\",\"c\":[\"\",\"desktop\"],\"i\":false,\"f\":[[[\"\",{\"children\":[\"desktop\",{\"children\":[\"__PAGE__\",{}]}]},\"$undefined\",\"$undefined\",true],[\"\",[\"$\",\"$1\",\"c\",{\"children\":[[[\"$\",\"link\",\"0\",{\"rel\":\"stylesheet\",\"href\":\"/_next/static/css/d34b93f0280d95d4.css\",\"precedence\":\"next\",\"crossOrigin\":\"$undefined\",\"nonce\":\"$undefined\"}]],[\"$\",\"html\",null,{\"lang\":\"en\",\"className\":\"dark\",\"children\":[\"$\",\"body\",null,{\"className\":\"__className_d8ebd1\",\"children\":[[\"$\",\"$L2\",null,{}],[\"$\",\"div\",null,{\"className\":\"fixed right-4 top-4 z-50\",\"children\":[\"$\",\"$L3\",null,{}]}],[\"$\",\"$L4\",null,{\"parallelRouterKey\":\"children\",\"segmentPath\":[\"children\"],\"error\":\"$undefined\",\"errorStyles\":\"$undefined\",\"errorScripts\":\"$undefined\",\"template\":[\"$\",\"$L5\",null,{}],\"templateStyles\":\"$undefined\",\"templateScripts\":\"$undefined\",\"notFound\":[[],[[\"$\",\"title\",null,{\"children\":\"404: This page could not be found.\"}],[\"$\",\"div\",null,{\"style\":{\"fontFamily\":\"system-ui,\\\"Segoe UI\\\",Roboto,Helvetica,Arial,sans-serif,\\\"Apple Color Emoji\\\",\\\"Segoe UI Emoji\\\"\",\"height\":\"100vh\",\"textAlign\":\"center\",\"display\":\"flex\",\"flexDirection\":\"column\",\"alignItems\":\"center\",\"justifyContent\":\"center\"},\"children\":[\"$\",\"div\",null,{\"children\":[[\"$\",\"style\",null,{\"dangerouslySetInnerHTML\":{\"__html\":\"body{color:#000;background:#fff;margin:0}.next-error-h1{border-right:1px solid rgba(0,0,0,.3)}@media (prefers-color-scheme:dark){body{color:#fff;background:#000}.next-error-h1{border-right:1px solid rgba(255,255,255,.3)}}\"}}],[\"$\",\"h1\",null,{\"className\":\"next-error-h1\",\"style\":{\"display\":\"inline-block\",\"margin\":\"0 20px 0 0\",\"padding\":\"0 23px 0 0\",\"fontSize\":24,\"fontWeight\":500,\"verticalAlign\":\"top\",\"lineHeight\":\"49px\"},\"children\":404}],[\"$\",\"div\",null,{\"style\":{\"display\":\"inline-block\"},\"children\":[\"$\",\"h2\",null,{\"style\":{\"fontSize\":14,\"fontWeight\":400,\"lineHeight\":\"49px\",\"margin\":0},\"children\":\"This page could not be found.\"}]}]]}]}]]],\"forbidden\":\"$undefined\",\"unauthorized\":\"$undefined\"}],[\"$\",\"$L6\",null,{\"position\":\"top-center\",\"richColors\":true,\"closeButton\":true,\"theme\":\"dark\"}]]}]}]]}],{\"children\":[\"desktop\",[\"$\",\"$1\",\"c\",{\"children\":[null,[[\"$\",\"style\",null,{\"children\":\"$7\"}],[\"$\",\"div\",null,{\"className\":\"h-full w-full\",\"children\":[\"$\",\"$L4\",null,{\"parallelRouterKey\":\"children\",\"segmentPath\":[\"children\",\"desktop\",\"children\"],\"error\":\"$undefined\",\"errorStyles\":\"$undefined\",\"errorScripts\":\"$undefined\",\"template\":[\"$\",\"$L5\",null,{}],\"templateStyles\":\"$undefined\",\"templateScripts\":\"$undefined\",\"notFound\":\"$undefined\",\"forbidden\":\"$undefined\",\"unauthorized\":\"$undefined\"}]}]]]}],{\"children\":[\"__PAGE__\",[\"$\",\"$1\",\"c\",{\"children\":[[\"$\",\"$L8\",null,{\"Component\":\"$9\",\"searchParams\":{},\"params\":{},\"promises\":[\"$@a\",\"$@b\"]}],null,[\"$\",\"$Lc\",null,{\"children\":\"$Ld\"}]]}],{},null,false]},null,false]},[[\"$\",\"div\",\"l\",{\"className\":\"min-h-screen flex items-center justify-center\",\"children\":[\"$\",\"div\",null,{\"className\":\"text-center\",\"children\":[[\"$\",\"div\",null,{\"className\":\"animate-spin h-12 w-12 border-4 border-[#00ff9f] border-t-transparent rounded-full mx-auto mb-4\"}],[\"$\",\"p\",null,{\"className\":\"text-gray-400\",\"children\":\"Loading ReaganXS...\"}]]}]}],[],[]],false],[\"$\",\"$1\",\"h\",{\"children\":[null,[\"$\",\"$1\",\"ckYge2ryn0CcqUq80hVGE\",{\"children\":[[\"$\",\"$Le\",null,{\"children\":\"$Lf\"}],[\"$\",\"$L10\",null,{\"children\":\"$L11\"}],[\"$\",\"meta\",null,{\"name\":\"next-size-adjust\",\"content\":\"\"}]]}]]}],false]],\"m\":\"$undefined\",\"G\":[\"$12\",\"$undefined\"],\"s\":false,\"S\":true}\n"])</script><script>self.__next_f.push([1,"a:{}\nb:{}\n"])</script><script>self.__next_f.push([1,"11:[[\"$\",\"meta\",\"0\",{\"name\":\"viewport\",\"content\":\"width=device-width, initial-scale=1, viewport-fit=cover\"}],[\"$\",\"meta\",\"1\",{\"name\":\"theme-color\",\"content\":\"#120d0a\"}],[\"$\",\"meta\",\"2\",{\"name\":\"color-scheme\",\"content\":\"dark\"}]]\nf:[[\"$\",\"meta\",\"0\",{\"charSet\":\"utf-8\"}],[\"$\",\"title\",\"1\",{\"children\":\"ReaganXS — Compress Aggressively, Restore Intelligently\"}],[\"$\",\"meta\",\"2\",{\"name\":\"description\",\"content\":\"Hybrid edge–cloud video processing. Bandwidth-first. Power-aware. Royalty-free codecs only.\"}],[\"$\",\"meta\",\"3\",{\"name\":\"application-name\",\"content\":\"ReaganXS Studio\"}],[\"$\",\"link\",\"4\",{\"rel\":\"manifest\",\"href\":\"/manifest.webmanifest\",\"crossOrigin\":\"$undefined\"}],[\"$\",\"meta\",\"5\",{\"name\":\"format-detection\",\"content\":\"telephone=no\"}],[\"$\",\"meta\",\"6\",{\"name\":\"mobile-web-app-capable\",\"content\":\"yes\"}],[\"$\",\"meta\",\"7\",{\"name\":\"apple-mobile-web-app-title\",\"content\":\"ReaganXS\"}],[\"$\",\"meta\",\"8\",{\"name\":\"apple-mobile-web-app-status-bar-style\",\"content\":\"black-translucent\"}],[\"$\",\"link\",\"9\",{\"rel\":\"icon\",\"href\":\"/favicon-32.png\",\"sizes\":\"32x32\",\"type\":\"image/png\"}],[\"$\",\"link\",\"10\",{\"rel\":\"apple-touch-icon\",\"href\":\"/apple-touch-icon.png\",\"sizes\":\"180x180\",\"type\":\"image/png\"}]]\n"])</script><script>self.__next_f.push([1,"d:null\n"])</script></body></html>
