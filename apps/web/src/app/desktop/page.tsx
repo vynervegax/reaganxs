@@ -1146,9 +1146,7 @@ export default function DesktopStudioPage() {
     if (!isVideo && !isImage) {
       toast('Unsupported file. Drop a video (MP4/WebM/MOV) or an image.', 'warn'); sfx.fail(); return;
     }
-    if (f.size > 600 * 1024 * 1024) {
-      toast('File exceeds the 600 MB on-device budget.', 'warn'); sfx.fail(); return;
-    }
+   
 
     abortRef.current = true;
     try { recorderRef.current?.stop(); } catch { /* ignore */ }
@@ -2217,7 +2215,7 @@ export default function DesktopStudioPage() {
                     </div>
                     <h2 className="text-[19px] font-semibold tracking-tight">Drop a clip or a frame</h2>
                     <p className="mx-auto mt-2 max-w-md text-[12.5px] leading-relaxed text-[#8d7566]">
-                      MP4, WebM or MOV up to 600 MB — plus PNG, JPEG, WebP and AVIF stills.
+                      MP4, WebM or MOV — plus PNG, JPEG, WebP and AVIF stills.
                       Decode, trim, grade and re-encode happen on this device. Export is
                       WebM with VP9 video and Opus audio, never H.264.
                     </p>
