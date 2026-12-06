@@ -487,7 +487,14 @@ class WebMMuxer {
     b.vint(track); b.int16(rel); b.u8(key ? 0x80 : 0x00); b.raw(data);
     this.cluster!.el([0xa3], b);
   }
-  finish() { this.flush(); return new Blob([this.out.view()], { type: 'video/webm' }); }
+  finish() {
+  this.flush();
+  const view = this.out.view();
+  // Force a plain ArrayBuffer so Blob accepts it
+  const copy = new Uint8Array(view.byteLength);
+  copy.set(view);
+  return new Blob([copy], { type: 'video/webm' });
+}
 }
 
 function descBytes(d: unknown): Uint8Array | null {
