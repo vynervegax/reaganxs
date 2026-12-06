@@ -1524,11 +1524,14 @@ export default function DesktopStudioPage() {
     const useNeural = p.neuralVideo;
     let mod: { restoreImage: (f: File, m: ModelId) => Promise<Blob> } | null = null;
     if (useNeural) {
-      try {
-        mod = (restoreModRef.current ?? (await import('@/lib/restore'))) as typeof mod;
-        restoreModRef.current = mod;
-      } catch { mod = null; }
-    }
+  try {
+    const imported = restoreModRef.current ?? (await import('@/lib/restore'));
+    restoreModRef.current = imported;
+    mod = imported;
+  } catch {
+    mod = null;
+  }
+}
 
     const stageFor = (r: number) => {
       const names = useNeural
