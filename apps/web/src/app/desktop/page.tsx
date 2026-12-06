@@ -1,4 +1,4 @@
-//desktop PWA — ReaganXS Studio
+//desktop PWA — ReaganXS Studio · unrestricted local pipeline
 'use client';
 
 import {
@@ -18,8 +18,9 @@ import {
 } from '@/lib/models';
 
 /* ══════════════════════════════════════════════════════════════════════════
-   ReaganXS Studio — standalone PWA one-pager
-   Stills + video, entirely on-device. Export is WebM/VP9/VP8/Opus only.
+   ReaganXS Studio — standalone PWA workspace
+   AV1 first · VP9 fallback · never VP8 · never H.264
+   The 10 web scenarios are advisory here. Studio runs unrestricted.
    ══════════════════════════════════════════════════════════════════════════ */
 
 const API_BASE = (
@@ -31,15 +32,19 @@ const API_BASE = (
   .replace(/\/+$/, '');
 
 const SESSION_KEY = 'rx_studio_session';
-const PARAMS_KEY = 'rx_studio_params_v2';
-const HISTORY_KEY = 'rx_studio_history_v2';
+const PARAMS_KEY = 'rx_studio_params_v3';
+const HISTORY_KEY = 'rx_studio_history_v3';
 const VIEW_KEY = 'rx_studio_view';
+const USER_PRESETS_KEY = 'rx_studio_user_presets';
+
+const MAX_FILE_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB — no web-tier ceiling
 
 type Engine = 'neural' | 'dsp';
 type Tier = 'demo' | 'free' | 'premium' | 'desktop';
 type MediaKind = 'image' | 'video';
-type VideoCodec = 'vp9' | 'vp8';
-type Resolution = 'source' | 480 | 720 | 1080;
+type VideoCodec = 'av1' | 'vp9';
+type Resolution = 'source' | 480 | 720 | 1080 | 1440 | 2160;
+type RateMode = 'bitrate' | 'target';
 
 type Params = {
   model: ModelId;
@@ -54,23 +59,22 @@ type Params = {
   format: 'png' | 'jpeg' | 'webp';
   quality: number;
   optimize: boolean;
-  /* video */
+  /* video — unrestricted */
   codec: VideoCodec;
-  fps: 12 | 24 | 30 | 60;
-  bitrate: number;      // Mbps
+  fps: 12 | 24 | 30 | 48 | 60;
+  rateMode: RateMode;
+  bitrate: number;   // Mb/s
+  targetMB: number;  // desired output size
   resolution: Resolution;
-  speed: 0.5 | 1 | 1.5 | 2;
+  maxSide: number;   // user-controlled safety cap
+  speed: 0.25 | 0.5 | 1 | 1.5 | 2 | 4;
   audio: boolean;
   monitor: boolean;
+  neuralVideo: boolean;
 };
 
 type View = {
-  split: number;
-  zoom: number;
-  grid: boolean;
-  checker: boolean;
-  panX: number;
-  panY: number;
+  split: number; zoom: number; grid: boolean; checker: boolean; panX: number; panY: number;
 };
 
 type Session = { email: string; tier: Tier; demo: boolean; token?: string };
@@ -94,6 +98,7 @@ type Job = {
   error: string | null;
   notice: string | null;
   engineUsed: Engine | null;
+  codecUsed: VideoCodec | null;
   outW: number;
   outH: number;
   outBytes: number;
@@ -104,19 +109,12 @@ type Job = {
 };
 
 type HistoryItem = {
-  id: string;
-  name: string;
-  at: number;
-  thumb: string;
-  params: Params;
-  srcBytes: number;
-  outBytes: number;
-  w: number;
-  h: number;
-  kind: MediaKind;
-  engine: Engine;
-  duration: number;
+  id: string; name: string; at: number; thumb: string; params: Params;
+  srcBytes: number; outBytes: number; w: number; h: number;
+  kind: MediaKind; engine: Engine; codec: VideoCodec | null; duration: number;
 };
+
+type UserPreset = { id: string; name: string; patch: Partial<Params> };
 
 const DEFAULT_PARAMS: Params = {
   model: DEFAULT_MODEL,
@@ -131,18 +129,56 @@ const DEFAULT_PARAMS: Params = {
   format: 'webp',
   quality: 88,
   optimize: true,
-  codec: 'vp9',
+  codec: 'av1',
   fps: 30,
-  bitrate: 4,
-  resolution: 720,
+  rateMode: 'bitrate',
+  bitrate: 8,
+  targetMB: 25,
+  resolution: 1080,
+  maxSide: 2560,
   speed: 1,
   audio: true,
   monitor: false,
+  neuralVideo: false,
 };
 
-const DEFAULT_VIEW: View = {
-  split: 50, zoom: 1, grid: false, checker: true, panX: 0, panY: 0,
-};
+const DEFAULT_VIEW: View = { split: 50, zoom: 1, grid: false, checker: true, panX: 0, panY: 0 };
+
+/* AV1 candidates, highest level first. No VP8. No bare video/webm (Chromium → VP8). */
+const AV1_IDS = [
+  'av01.0.09M.08',
+  'av01.0.08M.08',
+  'av01.0.05M.08',
+  'av01.0.04M.08',
+  'av01',
+];
+
+function probeMime(
+  pref: VideoCodec,
+  audio: boolean
+): { mime: string; codec: VideoCodec } | null {
+  if (typeof MediaRecorder === 'undefined') return null;
+  const order: VideoCodec[] = pref === 'av1' ? ['av1', 'vp9'] : ['vp9', 'av1'];
+  for (const c of order) {
+    const ids = c === 'av1' ? AV1_IDS : ['vp9'];
+    for (const id of ids) {
+      const full = `video/webm;codecs=${id}${audio ? ',opus' : ''}`;
+      if (MediaRecorder.isTypeSupported(full)) return { mime: full, codec: c };
+    }
+  }
+  return null;
+}
+
+function codecAvailability() {
+  if (typeof MediaRecorder === 'undefined') return { av1: null as string | null, vp9: null as string | null };
+  let av1: string | null = null;
+  for (const id of AV1_IDS) {
+    const m = `video/webm;codecs=${id},opus`;
+    if (MediaRecorder.isTypeSupported(m)) { av1 = id; break; }
+  }
+  const vp9 = MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus') ? 'vp9' : null;
+  return { av1, vp9 };
+}
 
 const PRESETS: { id: string; name: string; hint: string; patch: Partial<Params> }[] = [
   { id: 'photo', name: 'Photo detail', hint: 'Gentle denoise, crisp micro-contrast',
@@ -157,6 +193,9 @@ const PRESETS: { id: string; name: string; hint: string; patch: Partial<Params> 
     patch: { denoise: 30, deband: 22, contrast: 9, saturation: -6, sharpen: 22, grain: 26 } },
   { id: 'broadcast', name: 'Broadcast clean', hint: 'Video-safe cleanup, light touch',
     patch: { denoise: 34, deband: 26, contrast: 3, saturation: 4, sharpen: 28, grain: 0 } },
+  { id: 'archive', name: 'Archive master', hint: 'Minimal shaping, maximum fidelity',
+    patch: { denoise: 10, deband: 14, contrast: 0, saturation: 0, sharpen: 16, grain: 0,
+             resolution: 'source', maxSide: 3840, bitrate: 32, rateMode: 'bitrate' } },
   { id: 'neutral', name: 'Neutral pass', hint: 'Upscale only, no shaping',
     patch: { denoise: 0, deband: 0, contrast: 0, saturation: 0, sharpen: 0, grain: 0 } },
 ];
@@ -166,11 +205,12 @@ const STAGES = ['decode', 'upscale', 'neural', 'denoise', 'deband', 'grade', 'sh
 const ACCEPT =
   'video/mp4,video/webm,video/quicktime,video/x-matroska,video/*,' +
   'image/png,image/jpeg,image/webp,image/avif,image/gif,image/*,' +
-  '.mp4,.webm,.mov,.mkv,.m4v,.png,.jpg,.jpeg,.webp,.avif,.gif';
+  '.mp4,.webm,.mov,.mkv,.m4v,.avi,.png,.jpg,.jpeg,.webp,.avif,.gif';
 
 /* ── helpers ─────────────────────────────────────────────────────────────── */
 
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
+const even = (n: number) => Math.max(2, Math.round(n / 2) * 2);
 
 function formatBytes(n: number): string {
   if (!n || n <= 0) return '0 B';
@@ -179,20 +219,15 @@ function formatBytes(n: number): string {
   if (n < 1024 ** 3) return `${(n / 1024 ** 2).toFixed(2)} MB`;
   return `${(n / 1024 ** 3).toFixed(2)} GB`;
 }
-
 function formatClock(ms: number): string {
   const s = Math.floor(ms / 1000);
   return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 }
-
 function formatTime(sec: number): string {
   if (!isFinite(sec) || sec < 0) sec = 0;
-  const m = Math.floor(sec / 60);
-  const s = Math.floor(sec % 60);
-  const cs = Math.floor((sec % 1) * 100);
+  const m = Math.floor(sec / 60), s = Math.floor(sec % 60), cs = Math.floor((sec % 1) * 100);
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
 }
-
 function readJSON<T>(key: string, fallback: T): T {
   if (typeof window === 'undefined') return fallback;
   try {
@@ -200,39 +235,39 @@ function readJSON<T>(key: string, fallback: T): T {
     return raw ? ({ ...fallback, ...JSON.parse(raw) } as T) : fallback;
   } catch { return fallback; }
 }
-
 function writeJSON(key: string, value: unknown) {
   try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* quota */ }
 }
 
-/** Royalty-free allowlist. Never falls back to the default MediaRecorder ctor. */
-function pickVideoMime(codec: VideoCodec, audio: boolean): string | null {
-  if (typeof MediaRecorder === 'undefined') return null;
-  const order: VideoCodec[] = codec === 'vp9' ? ['vp9', 'vp8'] : ['vp8', 'vp9'];
-  for (const c of order) {
-    const withAudio = `video/webm;codecs=${c}${audio ? ',opus' : ''}`;
-    if (MediaRecorder.isTypeSupported(withAudio)) return withAudio;
-    const videoOnly = `video/webm;codecs=${c}`;
-    if (MediaRecorder.isTypeSupported(videoOnly)) return videoOnly;
-  }
-  if (MediaRecorder.isTypeSupported('video/webm')) return 'video/webm';
-  return null;
-}
-
 function targetDims(src: Source, p: Params): { w: number; h: number } {
   if (src.kind === 'image') {
-    const s = Math.min(1, 4096 / Math.max(src.width * p.scale, src.height * p.scale));
-    return {
-      w: Math.max(2, Math.round(src.width * p.scale * s)),
-      h: Math.max(2, Math.round(src.height * p.scale * s)),
-    };
+    const s = Math.min(1, p.maxSide / Math.max(src.width * p.scale, src.height * p.scale));
+    return { w: even(src.width * p.scale * s), h: even(src.height * p.scale * s) };
   }
-  const cap = p.resolution === 'source' ? Math.max(src.width, src.height) : p.resolution;
+  const byRes = p.resolution === 'source' ? Math.max(src.width, src.height) : p.resolution;
+  const cap = Math.min(byRes, p.maxSide);
   const s = Math.min(1, cap / Math.max(src.width, src.height));
-  return {
-    w: Math.max(2, Math.round(src.width * s / 2) * 2),
-    h: Math.max(2, Math.round(src.height * s / 2) * 2),
-  };
+  return { w: even(src.width * s), h: even(src.height * s) };
+}
+
+function effectiveBitrate(p: Params, span: number): number {
+  const dur = Math.max(0.1, span / p.speed);
+  if (p.rateMode === 'target') {
+    const audioBps = p.audio ? 96_000 : 0;
+    const vBps = (p.targetMB * 1024 * 1024 * 8) / dur - audioBps;
+    return Math.round(clamp(vBps, 200_000, 60_000_000));
+  }
+  return Math.round(p.bitrate * 1_000_000);
+}
+
+/* Advisory only — mirrors the web scenario table so the difference is visible. */
+type WebScenario = { id: number; codec: 'av1' | 'vp9'; crf: number; preset: number; restore: string };
+function webScenarioFor(sizeMB: number, content: string, isDemo: boolean): WebScenario {
+  if (isDemo) return { id: 10, codec: 'vp9', crf: 40, preset: 8, restore: 'none' };
+  if (content === 'screen') return { id: 9, codec: 'av1', crf: 30, preset: 6, restore: 'none' };
+  if (sizeMB < 50) return { id: 6, codec: 'av1', crf: 32, preset: 4, restore: 'bhi' };
+  if (sizeMB <= 200) return { id: 7, codec: 'av1', crf: 34, preset: 5, restore: 'bhi' };
+  return { id: 8, codec: 'av1', crf: 36, preset: 6, restore: 'rgt-s' };
 }
 
 /* ── sound ───────────────────────────────────────────────────────────────── */
@@ -240,42 +275,35 @@ function targetDims(src: Source, p: Params): { w: number; h: number } {
 class Sfx {
   private ctx: AudioContext | null = null;
   muted = false;
-
   private ensure(): AudioContext | null {
     if (typeof window === 'undefined') return null;
     try {
       if (!this.ctx) {
-        const Ctor = window.AudioContext ||
+        const C = window.AudioContext ||
           (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-        if (!Ctor) return null;
-        this.ctx = new Ctor();
+        if (!C) return null;
+        this.ctx = new C();
       }
       if (this.ctx.state === 'suspended') void this.ctx.resume();
       return this.ctx;
     } catch { return null; }
   }
-
-  tone(freq: number, dur = 0.07, type: OscillatorType = 'sine', gain = 0.028) {
+  tone(f: number, d = 0.07, type: OscillatorType = 'sine', g = 0.026) {
     if (this.muted) return;
-    const c = this.ensure();
-    if (!c) return;
-    const t = c.currentTime;
-    const o = c.createOscillator();
-    const g = c.createGain();
-    o.type = type;
-    o.frequency.setValueAtTime(freq, t);
-    g.gain.setValueAtTime(0.0001, t);
-    g.gain.linearRampToValueAtTime(gain, t + 0.008);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    o.connect(g); g.connect(c.destination);
-    o.start(t); o.stop(t + dur + 0.03);
+    const c = this.ensure(); if (!c) return;
+    const t = c.currentTime, o = c.createOscillator(), gain = c.createGain();
+    o.type = type; o.frequency.setValueAtTime(f, t);
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.linearRampToValueAtTime(g, t + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + d);
+    o.connect(gain); gain.connect(c.destination);
+    o.start(t); o.stop(t + d + 0.03);
   }
-
-  tick() { this.tone(1180, 0.035, 'square', 0.012); }
-  select() { this.tone(660, 0.07, 'triangle', 0.024); }
-  open() { this.tone(392, 0.09, 'sine', 0.026); setTimeout(() => this.tone(587, 0.1, 'sine', 0.022), 60); }
-  success() { [523, 659, 784, 1046].forEach((f, i) => setTimeout(() => this.tone(f, 0.26, 'triangle', 0.022), i * 78)); }
-  fail() { this.tone(196, 0.22, 'sawtooth', 0.02); setTimeout(() => this.tone(147, 0.3, 'sine', 0.02), 90); }
+  tick() { this.tone(1180, 0.032, 'square', 0.011); }
+  select() { this.tone(660, 0.07, 'triangle', 0.022); }
+  open() { this.tone(392, 0.08, 'sine', 0.024); setTimeout(() => this.tone(587, 0.09, 'sine', 0.02), 55); }
+  success() { [523, 659, 784, 1046].forEach((f, i) => setTimeout(() => this.tone(f, 0.24, 'triangle', 0.02), i * 74)); }
+  fail() { this.tone(196, 0.2, 'sawtooth', 0.018); setTimeout(() => this.tone(147, 0.28, 'sine', 0.018), 88); }
   close() { this.ctx?.close().catch(() => undefined); this.ctx = null; }
 }
 
@@ -285,7 +313,6 @@ function boxBlur(data: Uint8ClampedArray, w: number, h: number, r: number) {
   const tmp = new Uint8ClampedArray(data.length);
   const out = new Uint8ClampedArray(data.length);
   const win = r * 2 + 1;
-
   for (let y = 0; y < h; y++) {
     const row = y * w * 4;
     for (let c = 0; c < 3; c++) {
@@ -293,22 +320,19 @@ function boxBlur(data: Uint8ClampedArray, w: number, h: number, r: number) {
       for (let i = -r; i <= r; i++) sum += data[row + clamp(i, 0, w - 1) * 4 + c];
       for (let x = 0; x < w; x++) {
         tmp[row + x * 4 + c] = sum / win;
-        const xa = clamp(x - r, 0, w - 1);
-        const xb = clamp(x + r + 1, 0, w - 1);
+        const xa = clamp(x - r, 0, w - 1), xb = clamp(x + r + 1, 0, w - 1);
         sum += data[row + xb * 4 + c] - data[row + xa * 4 + c];
       }
     }
     for (let x = 0; x < w; x++) tmp[row + x * 4 + 3] = data[row + x * 4 + 3];
   }
-
   for (let x = 0; x < w; x++) {
     for (let c = 0; c < 3; c++) {
       let sum = 0;
       for (let i = -r; i <= r; i++) sum += tmp[(clamp(i, 0, h - 1) * w + x) * 4 + c];
       for (let y = 0; y < h; y++) {
         out[(y * w + x) * 4 + c] = sum / win;
-        const ya = clamp(y - r, 0, h - 1);
-        const yb = clamp(y + r + 1, 0, h - 1);
+        const ya = clamp(y - r, 0, h - 1), yb = clamp(y + r + 1, 0, h - 1);
         sum += tmp[(yb * w + x) * 4 + c] - tmp[(ya * w + x) * 4 + c];
       }
     }
@@ -327,25 +351,19 @@ function hashNoise(i: number) {
 function applyChain(img: ImageData, p: Params, seed = 0) {
   const { width: w, height: h } = img;
   const d = img.data;
-  const dn = p.denoise / 100;
-  const db = p.deband / 100;
-  const sh = p.sharpen / 100;
-  const gr = p.grain / 100;
-  const ct = 1 + p.contrast / 100;
-  const sat = 1 + p.saturation / 100;
+  const dn = p.denoise / 100, db = p.deband / 100, sh = p.sharpen / 100, gr = p.grain / 100;
+  const ct = 1 + p.contrast / 100, sat = 1 + p.saturation / 100;
 
   if (dn > 0) {
     const blur = boxBlur(d, w, h, 1);
     for (let i = 0; i < d.length; i += 4) {
       for (let c = 0; c < 3; c++) {
-        const s = d[i + c];
-        const b = blur[i + c];
+        const s = d[i + c], b = blur[i + c];
         const a = dn * Math.max(0, 1 - Math.abs(s - b) / 26);
         d[i + c] = s + (b - s) * a;
       }
     }
   }
-
   if (db > 0) {
     const amp = db * 2.6;
     for (let i = 0, px = 0; i < d.length; i += 4, px++) {
@@ -353,19 +371,15 @@ function applyChain(img: ImageData, p: Params, seed = 0) {
       d[i] += n; d[i + 1] += n; d[i + 2] += n;
     }
   }
-
   if (p.contrast !== 0 || p.saturation !== 0) {
     for (let i = 0; i < d.length; i += 4) {
       const r = (d[i] - 128) * ct + 128;
       const g = (d[i + 1] - 128) * ct + 128;
       const b = (d[i + 2] - 128) * ct + 128;
       const l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-      d[i] = l + (r - l) * sat;
-      d[i + 1] = l + (g - l) * sat;
-      d[i + 2] = l + (b - l) * sat;
+      d[i] = l + (r - l) * sat; d[i + 1] = l + (g - l) * sat; d[i + 2] = l + (b - l) * sat;
     }
   }
-
   if (sh > 0) {
     const blur = boxBlur(d, w, h, 1);
     const amt = sh * 1.75;
@@ -376,7 +390,6 @@ function applyChain(img: ImageData, p: Params, seed = 0) {
       }
     }
   }
-
   if (gr > 0) {
     const amp = gr * 18;
     for (let i = 0, px = 0; i < d.length; i += 4, px++) {
@@ -388,23 +401,18 @@ function applyChain(img: ImageData, p: Params, seed = 0) {
 }
 
 function drawScaled(
-  ctx: CanvasRenderingContext2D,
-  src: CanvasImageSource,
+  ctx: CanvasRenderingContext2D, src: CanvasImageSource,
   sw: number, sh: number, tw: number, th: number
 ) {
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
   let cw = sw, ch = sh;
   let cur: CanvasImageSource = src;
-
   while (cw * 2 < tw && ch * 2 < th) {
     const step = document.createElement('canvas');
-    step.width = Math.round(cw * 2);
-    step.height = Math.round(ch * 2);
-    const sc = step.getContext('2d');
-    if (!sc) break;
-    sc.imageSmoothingEnabled = true;
-    sc.imageSmoothingQuality = 'high';
+    step.width = Math.round(cw * 2); step.height = Math.round(ch * 2);
+    const sc = step.getContext('2d'); if (!sc) break;
+    sc.imageSmoothingEnabled = true; sc.imageSmoothingQuality = 'high';
     sc.drawImage(cur, 0, 0, step.width, step.height);
     cur = step; cw = step.width; ch = step.height;
   }
@@ -413,8 +421,8 @@ function drawScaled(
 }
 
 function canvasToBlob(c: HTMLCanvasElement, type: string, q: number): Promise<Blob> {
-  return new Promise((resolve, reject) =>
-    c.toBlob((b) => (b ? resolve(b) : reject(new Error('Encode failed'))), type, q)
+  return new Promise((res, rej) =>
+    c.toBlob((b) => (b ? res(b) : rej(new Error('Encode failed'))), type, q)
   );
 }
 
@@ -423,20 +431,16 @@ async function makeTestChart(): Promise<Blob> {
   const c = document.createElement('canvas');
   c.width = S; c.height = S;
   const x = c.getContext('2d')!;
-
   const bg = x.createLinearGradient(0, 0, S, S);
   bg.addColorStop(0, '#1b1410'); bg.addColorStop(1, '#0e0b09');
   x.fillStyle = bg; x.fillRect(0, 0, S, S);
-
   const ramp = x.createLinearGradient(24, 0, S - 24, 0);
   ramp.addColorStop(0, '#120d0a'); ramp.addColorStop(0.5, '#6b5a4d'); ramp.addColorStop(1, '#f7ece4');
   x.fillStyle = ramp; x.fillRect(24, 24, S - 48, 62);
-
   const hue = x.createLinearGradient(24, 0, S - 24, 0);
   ['#f97316', '#fbbf24', '#a3e635', '#22d3ee', '#c084fc', '#e879f9', '#fb7185']
     .forEach((h, i, a) => hue.addColorStop(i / (a.length - 1), h));
   x.fillStyle = hue; x.fillRect(24, 96, S - 48, 34);
-
   x.save(); x.translate(24, 152);
   for (let g = 0; g < 6; g++) {
     const bw = (S - 48) / 6;
@@ -447,39 +451,30 @@ async function makeTestChart(): Promise<Blob> {
     }
   }
   x.restore();
-
   x.strokeStyle = '#c084fc'; x.lineWidth = 1.4;
   for (let r = 12; r < 96; r += 9) { x.beginPath(); x.arc(120, 350, r, 0, Math.PI * 2); x.stroke(); }
-
   x.strokeStyle = '#22d3ee';
   for (let a = 0; a < 36; a++) {
     x.beginPath(); x.moveTo(320, 350);
     x.lineTo(320 + Math.cos((a / 36) * Math.PI * 2) * 92, 350 + Math.sin((a / 36) * Math.PI * 2) * 92);
     x.stroke();
   }
-
   ['#fb7185', '#f97316', '#fbbf24', '#a3e635', '#22d3ee', '#c084fc'].forEach((p, i) => {
-    x.fillStyle = p;
-    x.fillRect(438 + (i % 3) * 54, 268 + Math.floor(i / 3) * 54, 46, 46);
+    x.fillStyle = p; x.fillRect(438 + (i % 3) * 54, 268 + Math.floor(i / 3) * 54, 46, 46);
   });
-
   x.fillStyle = '#f7ece4';
   x.font = '600 26px ui-sans-serif, system-ui, sans-serif';
   x.fillText('ReaganXS', 24, 486);
-  x.font = '400 15px ui-monospace, monospace';
-  x.fillStyle = '#c9b3a3';
+  x.font = '400 15px ui-monospace, monospace'; x.fillStyle = '#c9b3a3';
   x.fillText('RESOLUTION · GRADIENT · CHROMA', 24, 512);
-  x.font = '400 12px ui-monospace, monospace';
-  x.fillStyle = '#8d7566';
+  x.font = '400 12px ui-monospace, monospace'; x.fillStyle = '#8d7566';
   x.fillText('the quick brown fox jumps over 0123456789', 24, 536);
-
   const nz = x.getImageData(0, 0, S, S);
   for (let i = 0, px = 0; i < nz.data.length; i += 4, px++) {
     const n = hashNoise(px * 5 + 31) * 26;
     nz.data[i] += n; nz.data[i + 1] += n; nz.data[i + 2] += n;
   }
   x.putImageData(nz, 0, 0);
-
   x.strokeStyle = 'rgba(249,115,22,.55)'; x.lineWidth = 2;
   x.strokeRect(1, 1, S - 2, S - 2);
   return canvasToBlob(c, 'image/png', 1);
@@ -488,7 +483,6 @@ async function makeTestChart(): Promise<Blob> {
 /* ── icons ───────────────────────────────────────────────────────────────── */
 
 type IconProps = { size?: number; className?: string };
-
 const svg = (path: React.ReactNode, vb = '0 0 24 24') =>
   function Icon({ size = 16, className = '' }: IconProps) {
     return (
@@ -502,11 +496,11 @@ const IcoBolt = svg(<path d="M13 2 4.5 13.5H11l-1 8.5 8.5-11.5H12l1-8.5Z" />);
 const IcoFolder = svg(<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />);
 const IcoDownload = svg(<><path d="M12 3v12" /><path d="m7 11 5 5 5-5" /><path d="M4 20h16" /></>);
 const IcoPlay = svg(<path d="M7 4.5 19 12 7 19.5Z" />);
-const IcoPause = svg(<><path d="M8.5 4.5v15M15.5 4.5v15" /></>);
+const IcoPause = svg(<path d="M8.5 4.5v15M15.5 4.5v15" />);
 const IcoReset = svg(<><path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1" /><path d="M3 4v5h5" /></>);
 const IcoDice = svg(<><rect x="3.5" y="3.5" width="17" height="17" rx="4" /><circle cx="8.5" cy="8.5" r="1.2" fill="currentColor" /><circle cx="15.5" cy="15.5" r="1.2" fill="currentColor" /><circle cx="12" cy="12" r="1.2" fill="currentColor" /></>);
 const IcoSound = svg(<><path d="M4 9.5h3.5L12 5.5v13L7.5 14.5H4Z" /><path d="M16 9a4.5 4.5 0 0 1 0 6" /><path d="M18.8 6.4a8 8 0 0 1 0 11.2" /></>);
-const IcoMute = svg(<><path d="M4 9.5h3.5L12 5.5v13L7.5 14.5H4Z" /><path d="m16.5 9.5 5 5" /><path d="m21.5 9.5-5 5" /></>);
+const IcoMute = svg(<><path d="M4 9.5h3.5L12 5.5v13L7.5 14.5H4Z" /><path d="m16.5 9.5 5 5M21.5 9.5l-5 5" /></>);
 const IcoGrid = svg(<><rect x="3.5" y="3.5" width="17" height="17" rx="2" /><path d="M9.2 3.5v17M14.8 3.5v17M3.5 9.2h17M3.5 14.8h17" /></>);
 const IcoChecker = svg(<><rect x="3.5" y="3.5" width="17" height="17" rx="2" /><path d="M3.5 12h8.5v8.5M12 3.5V12h8.5" /></>);
 const IcoSplit = svg(<><rect x="3.5" y="3.5" width="17" height="17" rx="2" /><path d="M12 3.5v17" /><path d="m8.6 10-2 2 2 2M15.4 10l2 2-2 2" /></>);
@@ -530,93 +524,72 @@ const IcoStepFwd = svg(<><path d="M6 5.5v13L15.5 12Z" /><path d="M18 5.5v13" /><
 const IcoIn = svg(<><path d="M4 4v16" /><path d="M9 12h11M15 8l4 4-4 4" /></>);
 const IcoOutPoint = svg(<><path d="M20 4v16" /><path d="M4 12h11M11 8l4 4-4 4" /></>);
 const IcoScissors = svg(<><circle cx="6" cy="6" r="2.5" /><circle cx="6" cy="18" r="2.5" /><path d="M8.2 7.6 20 18M8.2 16.4 20 6" /></>);
+const IcoGauge = svg(<><path d="M4 18a8 8 0 1 1 16 0" /><path d="M12 18 16 11" /><circle cx="12" cy="18" r="1.4" fill="currentColor" /></>);
+const IcoSave = svg(<><path d="M5 4.5h11L19.5 8v11a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1.5 0 0 1 4.5 19V6A1.5 1.5 0 0 1 6 4.5Z" /><path d="M8 4.5v5h7v-5M8 20.5v-6h8v6" /></>);
+const IcoUnlock = svg(<><rect x="4.5" y="10.5" width="15" height="10" rx="2.5" /><path d="M8 10.5V7.6a4 4 0 0 1 7.6-1.7" /><circle cx="12" cy="15.4" r="1.2" fill="currentColor" /></>);
 
-/* ── ambient field ───────────────────────────────────────────────────────── */
+/* ── ambient ─────────────────────────────────────────────────────────────── */
 
 function AmbientField({ active }: { active: boolean }) {
   const ref = useRef<HTMLCanvasElement | null>(null);
-
   useEffect(() => {
-    const c = ref.current;
-    if (!c) return;
-    const ctx = c.getContext('2d');
-    if (!ctx) return;
-
+    const c = ref.current; if (!c) return;
+    const ctx = c.getContext('2d'); if (!ctx) return;
     let raf = 0, t = 0;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const dots = Array.from({ length: 54 }, () => ({
-      x: Math.random(), y: Math.random(),
-      s: 0.25 + Math.random() * 0.9,
-      r: 0.6 + Math.random() * 1.9,
-      h: Math.random(),
+    const dots = Array.from({ length: 52 }, () => ({
+      x: Math.random(), y: Math.random(), s: 0.25 + Math.random() * 0.9,
+      r: 0.6 + Math.random() * 1.9, h: Math.random(),
     }));
-
     const resize = () => {
       const w = c.clientWidth || 1, h = c.clientHeight || 1;
       c.width = Math.round(w * dpr); c.height = Math.round(h * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
     resize();
-    const ro = new ResizeObserver(resize);
-    ro.observe(c);
-
+    const ro = new ResizeObserver(resize); ro.observe(c);
     const hues = ['249,115,22', '192,132,252', '34,211,238', '232,121,249', '163,230,53'];
-
     const draw = () => {
       const w = c.clientWidth || 1, h = c.clientHeight || 1;
-      t += active ? 0.0055 : 0.0016;
+      t += active ? 0.0052 : 0.0015;
       ctx.clearRect(0, 0, w, h);
-
       for (let l = 0; l < 4; l++) {
         ctx.beginPath();
-        const amp = 22 + l * 15;
-        const yb = h * (0.3 + l * 0.15);
-        for (let x = 0; x <= w; x += 6) {
+        const amp = 22 + l * 15, yb = h * (0.3 + l * 0.15);
+        for (let x = 0; x <= w; x += 7) {
           const y = yb + Math.sin(x * 0.0055 + t * (1 + l * 0.35) + l) * amp
             + Math.sin(x * 0.013 - t * 0.7) * (amp * 0.32);
           if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
         }
         ctx.strokeStyle = `rgba(${hues[l % hues.length]},${active ? 0.2 : 0.11})`;
-        ctx.lineWidth = 1.1;
-        ctx.stroke();
+        ctx.lineWidth = 1.1; ctx.stroke();
       }
-
       for (const d of dots) {
-        d.x += d.s * 0.00042;
+        d.x += d.s * 0.0004;
         if (d.x > 1.05) d.x = -0.05;
-        const px = d.x * w;
-        const py = (d.y + Math.sin(t * 0.6 + d.h * 9) * 0.014) * h;
+        const px = d.x * w, py = (d.y + Math.sin(t * 0.6 + d.h * 9) * 0.014) * h;
         const col = hues[Math.floor(d.h * hues.length) % hues.length];
-        ctx.beginPath();
-        ctx.arc(px, py, d.r, 0, Math.PI * 2);
-        ctx.fillStyle = `rgba(${col},${active ? 0.5 : 0.28})`;
-        ctx.fill();
+        ctx.beginPath(); ctx.arc(px, py, d.r, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(${col},${active ? 0.5 : 0.28})`; ctx.fill();
       }
       raf = requestAnimationFrame(draw);
     };
     raf = requestAnimationFrame(draw);
-
-    const onVis = () => {
-      cancelAnimationFrame(raf);
-      if (!document.hidden) raf = requestAnimationFrame(draw);
-    };
+    const onVis = () => { cancelAnimationFrame(raf); if (!document.hidden) raf = requestAnimationFrame(draw); };
     document.addEventListener('visibilitychange', onVis);
-
     return () => {
-      cancelAnimationFrame(raf);
-      ro.disconnect();
+      cancelAnimationFrame(raf); ro.disconnect();
       document.removeEventListener('visibilitychange', onVis);
     };
   }, [active]);
-
   return <canvas ref={ref} className="absolute inset-0 h-full w-full" />;
 }
 
-/* ── UI atoms ────────────────────────────────────────────────────────────── */
+/* ── atoms ───────────────────────────────────────────────────────────────── */
 
 function Chip({ children, tone = 'neutral', className = '' }: {
   children: React.ReactNode;
-  tone?: 'neutral' | 'orange' | 'violet' | 'cyan' | 'lime' | 'red';
+  tone?: 'neutral' | 'orange' | 'violet' | 'cyan' | 'lime' | 'red' | 'amber';
   className?: string;
 }) {
   const tones: Record<string, string> = {
@@ -626,6 +599,7 @@ function Chip({ children, tone = 'neutral', className = '' }: {
     cyan: 'border-[#22d3ee]/40 bg-[#22d3ee]/12 text-[#67e8f9]',
     lime: 'border-[#a3e635]/40 bg-[#a3e635]/12 text-[#bef264]',
     red: 'border-[#fb7185]/40 bg-[#fb7185]/12 text-[#fda4af]',
+    amber: 'border-[#fbbf24]/40 bg-[#fbbf24]/12 text-[#fcd34d]',
   };
   return (
     <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-[3px] text-[10px] font-medium tracking-wide ${tones[tone]} ${className}`}>
@@ -650,7 +624,8 @@ function Panel({ title, icon, right, children, className = '' }: {
   );
 }
 
-function Slider({ label, value, min, max, step = 1, unit = '', accent = '#f97316', onChange, onCommit, hint, disabled }: {
+function Slider({ label, value, min, max, step = 1, unit = '', accent = '#f97316',
+  onChange, onCommit, hint, disabled }: {
   label: string; value: number; min: number; max: number; step?: number; unit?: string;
   accent?: string; onChange: (v: number) => void; onCommit?: () => void; hint?: string; disabled?: boolean;
 }) {
@@ -663,13 +638,11 @@ function Slider({ label, value, min, max, step = 1, unit = '', accent = '#f97316
           {value > 0 && min < 0 ? '+' : ''}{value}{unit}
         </span>
       </div>
-      <input
-        type="range" className="rx-range" min={min} max={max} step={step} value={value}
+      <input type="range" className="rx-range" min={min} max={max} step={step} value={value}
         aria-label={label} disabled={disabled}
         onChange={(e) => onChange(Number(e.target.value))}
         onPointerUp={onCommit} onKeyUp={onCommit}
-        style={{ '--pct': `${pct}%`, '--accent': accent } as CSSProperties}
-      />
+        style={{ '--pct': `${pct}%`, '--accent': accent } as CSSProperties} />
       {hint ? <p className="mt-1 text-[10px] leading-snug text-[#8d7566]">{hint}</p> : null}
     </label>
   );
@@ -699,8 +672,7 @@ function Segmented<T extends string | number>({ label, value, options, onChange,
         {options.map((o) => {
           const on = o.v === value;
           return (
-            <button key={String(o.v)} type="button" disabled={disabled}
-              onClick={() => onChange(o.v)}
+            <button key={String(o.v)} type="button" disabled={disabled} onClick={() => onChange(o.v)}
               className="rounded-lg border py-1.5 font-mono text-[10.5px] transition"
               style={on
                 ? { borderColor: `${accent}80`, background: `${accent}1f`, color: accent }
@@ -729,9 +701,10 @@ function Meter({ value, accent, label }: { value: number; accent: string; label:
 
 /* ── lock screen ─────────────────────────────────────────────────────────── */
 
-function LockScreen({ onSession, sfx, muted, onMute, standalone, installReady, onInstall }: {
+function LockScreen({ onSession, sfx, muted, onMute, standalone, installReady, onInstall, caps }: {
   onSession: (s: Session) => void; sfx: Sfx; muted: boolean; onMute: () => void;
   standalone: boolean; installReady: boolean; onInstall: () => void;
+  caps: { av1: string | null; vp9: string | null };
 }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -742,9 +715,7 @@ function LockScreen({ onSession, sfx, muted, onMute, standalone, installReady, o
   const signIn = async (e: React.FormEvent) => {
     e.preventDefault();
     setErr(null); setLocked(null);
-    if (!email.trim() || !password) {
-      setErr('Enter your account email and password.'); sfx.fail(); return;
-    }
+    if (!email.trim() || !password) { setErr('Enter your account email and password.'); sfx.fail(); return; }
     setBusy(true);
     try {
       const res = await fetch(`${API_BASE}/api/auth/login`, {
@@ -755,13 +726,11 @@ function LockScreen({ onSession, sfx, muted, onMute, standalone, installReady, o
       if (!res.ok) throw new Error(data?.message || `Sign-in failed (${res.status})`);
       const token: string | undefined = data?.token || data?.accessToken;
       if (!token) throw new Error('No session token returned by the API.');
-
       const me = await fetch(`${API_BASE}/api/auth/me`, { headers: { Authorization: `Bearer ${token}` } });
       const md = await me.json().catch(() => ({}));
       const tier: Tier = (md?.user?.tier || data?.user?.tier || 'free') as Tier;
       localStorage.setItem('token', token);
       localStorage.setItem('tier', tier);
-
       if (tier !== 'premium' && tier !== 'desktop') { setLocked(tier); sfx.fail(); return; }
       sfx.success();
       onSession({ email: md?.user?.email || email.trim(), tier, demo: false, token });
@@ -788,7 +757,7 @@ function LockScreen({ onSession, sfx, muted, onMute, standalone, installReady, o
         <span className="ml-1 text-[12px] font-semibold tracking-tight">
           Reagan<span className="text-[#c084fc]">XS</span> Studio
         </span>
-        <Chip tone="orange">STANDALONE</Chip>
+        <Chip tone="lime"><IcoUnlock size={10} /> UNRESTRICTED</Chip>
         <div className="ml-auto flex items-center gap-2">
           {installReady && !standalone ? (
             <button type="button" onClick={onInstall}
@@ -817,18 +786,19 @@ function LockScreen({ onSession, sfx, muted, onMute, standalone, installReady, o
                 </span>
               </h1>
               <p className="max-w-lg text-[15px] leading-relaxed text-[#c9b3a3]">
-                Drop a clip or a frame. Steer the restoration chain live, trim the timeline,
-                and export royalty-free WebM — VP9 video, Opus audio. Every pixel is decoded,
-                filtered and re-encoded on this device. Nothing is uploaded.
+                No web-tier ceilings here. Drop a 2 GB clip, keep source resolution to 4K,
+                push 60 Mb/s, and export <strong className="text-[#f7ece4]">AV1 first</strong> with
+                VP9 as the only fallback. Opus audio, never VP8, never H.264. Every pixel is
+                decoded, filtered and encoded on this device.
               </p>
             </div>
 
             <div className="grid gap-2.5 sm:grid-cols-2">
               {[
-                { i: <IcoFilm size={15} />, t: 'Video pipeline', d: 'Trim · grade · denoise · WebM export' },
-                { i: <IcoChip size={15} />, t: 'On-device inference', d: 'WebGPU / WASM still restoration' },
-                { i: <IcoCopy size={15} />, t: 'FFmpeg export', d: 'Copy the graph straight to your worker' },
-                { i: <IcoKey size={15} />, t: 'Entitlement aware', d: 'Premium and Desktop tiers only' },
+                { i: <IcoFilm size={15} />, t: 'AV1 → VP9', d: caps.av1 ? 'AV1 encoder detected on this browser' : 'VP9 fallback ready · AV1 unavailable here' },
+                { i: <IcoGauge size={15} />, t: 'No tier ceilings', d: '2 GB files · 2160p · 60 Mb/s · 4× speed' },
+                { i: <IcoChip size={15} />, t: 'Neural per frame', d: 'Opt-in ONNX on video, with a live fps meter' },
+                { i: <IcoSave size={15} />, t: 'Your own presets', d: 'Save, name and recall any chain you build' },
               ].map((f) => (
                 <div key={f.t} className="rounded-xl border border-white/[.07] bg-white/[.025] p-3.5 backdrop-blur-sm transition hover:border-[#f97316]/30 hover:bg-white/[.05]">
                   <div className="mb-1.5 flex items-center gap-2 text-[#f97316]">
@@ -840,9 +810,9 @@ function LockScreen({ onSession, sfx, muted, onMute, standalone, installReady, o
             </div>
 
             <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#8d7566]">
-              <Chip tone="lime">VP9 · VP8 · OPUS</Chip>
-              <Chip tone="cyan">NO UPLOAD</Chip>
-              <Chip tone="neutral">ROYALTY-FREE PIPELINE</Chip>
+              <Chip tone="lime">AV1 · VP9 · OPUS</Chip>
+              <Chip tone="cyan">0 BYTES UPLOADED</Chip>
+              <Chip tone="red">NO VP8 · NO H.264</Chip>
             </div>
           </div>
 
@@ -874,11 +844,7 @@ function LockScreen({ onSession, sfx, muted, onMute, standalone, installReady, o
                     onChange={(e) => setPassword(e.target.value)} placeholder="••••••••"
                     className="w-full rounded-xl border border-white/10 bg-[#120d0a] px-3.5 py-2.5 text-[13px] text-[#f7ece4] outline-none transition placeholder:text-[#6d5a4e] focus:border-[#c084fc]/60 focus:ring-2 focus:ring-[#c084fc]/20" />
                 </div>
-
-                {err ? (
-                  <p className="rounded-xl border border-[#fb7185]/35 bg-[#fb7185]/10 px-3 py-2 text-[11.5px] leading-snug text-[#fda4af]">{err}</p>
-                ) : null}
-
+                {err ? <p className="rounded-xl border border-[#fb7185]/35 bg-[#fb7185]/10 px-3 py-2 text-[11.5px] leading-snug text-[#fda4af]">{err}</p> : null}
                 {locked ? (
                   <div className="rounded-xl border border-[#fbbf24]/35 bg-[#fbbf24]/10 px-3 py-2.5">
                     <p className="text-[11.5px] leading-snug text-[#fcd34d]">
@@ -889,7 +855,6 @@ function LockScreen({ onSession, sfx, muted, onMute, standalone, installReady, o
                     </a>
                   </div>
                 ) : null}
-
                 <button type="submit" disabled={busy}
                   className="w-full rounded-xl bg-gradient-to-r from-[#f97316] via-[#fb923c] to-[#e879f9] py-2.5 text-[13px] font-semibold text-black transition hover:brightness-110 disabled:opacity-50">
                   {busy ? 'Verifying entitlement…' : 'Enter Studio'}
@@ -902,12 +867,13 @@ function LockScreen({ onSession, sfx, muted, onMute, standalone, installReady, o
                 <span className="h-px flex-1 bg-white/[.08]" />
               </div>
 
-              <button type="button" onClick={() => { sfx.open(); onSession({ email: 'studio@reaganxs.local', tier: 'desktop', demo: true }); }}
+              <button type="button"
+                onClick={() => { sfx.open(); onSession({ email: 'studio@reaganxs.local', tier: 'desktop', demo: true }); }}
                 className="w-full rounded-xl border border-[#22d3ee]/35 bg-[#22d3ee]/[.07] py-2.5 text-[12.5px] font-medium text-[#67e8f9] transition hover:bg-[#22d3ee]/15">
                 Explore a local demo session
               </button>
               <p className="mt-2.5 text-center text-[10.5px] leading-snug text-[#6d5a4e]">
-                Demo runs entirely on this device with your own media. No account, no upload.
+                Demo has the same unrestricted pipeline. No account, no upload, no throttling.
               </p>
             </div>
           </div>
@@ -924,7 +890,7 @@ function LockScreen({ onSession, sfx, muted, onMute, standalone, installReady, o
   );
 }
 
-/* ── main page ───────────────────────────────────────────────────────────── */
+/* ── main ────────────────────────────────────────────────────────────────── */
 
 export default function DesktopStudioPage() {
   const sfxRef = useRef<Sfx>(new Sfx());
@@ -943,6 +909,9 @@ export default function DesktopStudioPage() {
   const [params, setParams] = useState<Params>(DEFAULT_PARAMS);
   const [view, setView] = useState<View>(DEFAULT_VIEW);
   const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [userPresets, setUserPresets] = useState<UserPreset[]>([]);
+  const [presetName, setPresetName] = useState('');
+  const [savingPreset, setSavingPreset] = useState(false);
 
   const [source, setSource] = useState<Source | null>(null);
   const [neuralBitmap, setNeuralBitmap] = useState<ImageBitmap | null>(null);
@@ -954,12 +923,17 @@ export default function DesktopStudioPage() {
   const [trimOut, setTrimOut] = useState(0);
   const [renderFps, setRenderFps] = useState(0);
 
-  const [job, setJob] = useState<Job>({
-    status: 'idle', stage: '', progress: 0, elapsed: 0, error: null, notice: null,
-    engineUsed: null, outW: 0, outH: 0, outBytes: 0, url: null, kind: null, mime: null, frames: 0,
+  const [caps, setCaps] = useState<{ av1: string | null; vp9: string | null; webcodecs: boolean }>({
+    av1: null, vp9: null, webcodecs: false,
   });
 
-  const [hw, setHw] = useState({ cores: 4, memory: 8, gpu: 'Detecting…', webgpu: false, ep: 'wasm', recorder: false });
+  const [job, setJob] = useState<Job>({
+    status: 'idle', stage: '', progress: 0, elapsed: 0, error: null, notice: null,
+    engineUsed: null, codecUsed: null, outW: 0, outH: 0, outBytes: 0, url: null,
+    kind: null, mime: null, frames: 0,
+  });
+
+  const [hw, setHw] = useState({ cores: 4, memory: 8, gpu: 'Detecting…', webgpu: false, ep: 'wasm' });
   const [clock, setClock] = useState('');
   const [dragOver, setDragOver] = useState(false);
   const [holding, setHolding] = useState(false);
@@ -970,6 +944,7 @@ export default function DesktopStudioPage() {
   const timelineRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const exportCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const neuralCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const hiddenVideoRef = useRef<HTMLVideoElement | null>(null);
 
   const jobTimer = useRef<number | null>(null);
@@ -984,9 +959,10 @@ export default function DesktopStudioPage() {
   const audioCtxRef = useRef<AudioContext | null>(null);
   const audioSrcRef = useRef<MediaElementAudioSourceNode | null>(null);
   const audioGainRef = useRef<GainNode | null>(null);
-  const audioDestRef = useRef<MediaStreamAudioDestinationNode | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const exportRafRef = useRef<number | null>(null);
+  const neuralBusyRef = useRef(false);
+  const restoreModRef = useRef<{ restoreImage: (f: File, m: ModelId) => Promise<Blob> } | null>(null);
 
   const paramsRef = useRef(params);
   const sourceRef = useRef<Source | null>(source);
@@ -1006,15 +982,22 @@ export default function DesktopStudioPage() {
   const patch = useCallback((p: Partial<Params>) => setParams((old) => ({ ...old, ...p })), []);
   const activeModel = useMemo(() => MODELS.find((m) => m.id === params.model) || MODELS[0], [params.model]);
 
-  /* ── boot ── */
+  /* boot */
   useEffect(() => {
     const stored = readJSON(PARAMS_KEY, DEFAULT_PARAMS);
-    setParams({ ...stored, model: isModelId(stored.model) ? stored.model : DEFAULT_MODEL });
+    setParams({
+      ...stored,
+      model: isModelId(stored.model) ? stored.model : DEFAULT_MODEL,
+      codec: stored.codec === 'vp9' ? 'vp9' : 'av1',
+    });
     setView(readJSON(VIEW_KEY, DEFAULT_VIEW));
-
     try {
       const raw = localStorage.getItem(HISTORY_KEY);
       if (raw) setHistory(JSON.parse(raw));
+    } catch { /* ignore */ }
+    try {
+      const raw = localStorage.getItem(USER_PRESETS_KEY);
+      if (raw) setUserPresets(JSON.parse(raw));
     } catch { /* ignore */ }
 
     const mq = window.matchMedia('(display-mode: standalone)');
@@ -1033,7 +1016,8 @@ export default function DesktopStudioPage() {
     const cores = navigator.hardwareConcurrency || 4;
     const memory = (navigator as unknown as { deviceMemory?: number }).deviceMemory || 8;
     const webgpu = 'gpu' in navigator;
-    const recorder = typeof MediaRecorder !== 'undefined' && !!pickVideoMime('vp9', true);
+    const av = codecAvailability();
+    setCaps({ ...av, webcodecs: typeof window !== 'undefined' && 'VideoEncoder' in window });
 
     let gpu = 'Software rasteriser';
     try {
@@ -1046,12 +1030,11 @@ export default function DesktopStudioPage() {
         gl.getExtension('WEBGL_lose_context')?.loseContext();
       }
     } catch { /* fallback */ }
-    setHw({ cores, memory, gpu, webgpu, ep: webgpu ? 'webgpu' : 'wasm', recorder });
+    setHw({ cores, memory, gpu, webgpu, ep: webgpu ? 'webgpu' : 'wasm' });
 
     const saved = readJSON<Session | null>(SESSION_KEY, null);
-    if (saved && saved.email) {
-      setSession(saved); setBooted(true);
-    } else {
+    if (saved && saved.email) { setSession(saved); setBooted(true); }
+    else {
       const token = localStorage.getItem('token');
       if (!token) setBooted(true);
       else {
@@ -1074,7 +1057,7 @@ export default function DesktopStudioPage() {
     const iv = window.setInterval(tick, 1000);
 
     const v = document.createElement('video');
-    v.playsInline = true; v.preload = 'auto'; v.crossOrigin = 'anonymous';
+    v.playsInline = true; v.preload = 'auto';
     hiddenVideoRef.current = v;
 
     return () => {
@@ -1098,18 +1081,18 @@ export default function DesktopStudioPage() {
   useEffect(() => { if (session) writeJSON(SESSION_KEY, session); }, [session]);
   useEffect(() => { writeJSON(PARAMS_KEY, params); }, [params]);
   useEffect(() => { writeJSON(VIEW_KEY, view); }, [view]);
-  useEffect(() => { writeJSON(HISTORY_KEY, history.slice(0, 8)); }, [history]);
+  useEffect(() => { writeJSON(HISTORY_KEY, history.slice(0, 12)); }, [history]);
+  useEffect(() => { writeJSON(USER_PRESETS_KEY, userPresets); }, [userPresets]);
 
-  /* ── audio graph (created once per element) ── */
+  /* audio graph */
   const ensureAudioGraph = useCallback((): AudioContext | null => {
-    const v = hiddenVideoRef.current;
-    if (!v) return null;
+    const v = hiddenVideoRef.current; if (!v) return null;
     try {
       if (!audioCtxRef.current) {
-        const Ctor = window.AudioContext ||
+        const C = window.AudioContext ||
           (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-        if (!Ctor) return null;
-        audioCtxRef.current = new Ctor();
+        if (!C) return null;
+        audioCtxRef.current = new C();
       }
       const ctx = audioCtxRef.current;
       if (!audioSrcRef.current) {
@@ -1124,12 +1107,10 @@ export default function DesktopStudioPage() {
   }, []);
 
   useEffect(() => {
-    if (audioGainRef.current) {
-      audioGainRef.current.gain.value = params.monitor ? 1 : 0;
-    }
+    if (audioGainRef.current) audioGainRef.current.gain.value = params.monitor ? 1 : 0;
   }, [params.monitor, source]);
 
-  /* ── load media ── */
+  /* load */
   const teardownSource = useCallback(() => {
     const prev = sourceRef.current;
     if (prev?.bitmap) prev.bitmap.close();
@@ -1140,13 +1121,10 @@ export default function DesktopStudioPage() {
   }, []);
 
   const loadFile = useCallback(async (f: File) => {
-    const isVideo = f.type.startsWith('video/') || /\.(mp4|webm|mov|mkv|m4v|avi)$/i.test(f.name);
+    const isVideo = f.type.startsWith('video/') || /\.(mp4|webm|mov|mkv|m4v|avi|ts)$/i.test(f.name);
     const isImage = f.type.startsWith('image/') || /\.(png|jpe?g|webp|avif|gif|bmp|tiff?)$/i.test(f.name);
-
-    if (!isVideo && !isImage) {
-      toast('Unsupported file. Drop a video (MP4/WebM/MOV) or an image.', 'warn'); sfx.fail(); return;
-    }
-   
+    if (!isVideo && !isImage) { toast('Unsupported file. Drop a video or an image.', 'warn'); sfx.fail(); return; }
+    if (f.size > MAX_FILE_BYTES) { toast('File exceeds the 2 GB Studio budget.', 'warn'); sfx.fail(); return; }
 
     abortRef.current = true;
     try { recorderRef.current?.stop(); } catch { /* ignore */ }
@@ -1154,7 +1132,7 @@ export default function DesktopStudioPage() {
     setNeuralBitmap((old) => { old?.close(); return null; });
     setNeuralFor(null);
     if (resultUrlRef.current) { URL.revokeObjectURL(resultUrlRef.current); resultUrlRef.current = null; }
-    setJob({ status: 'idle', stage: '', progress: 0, elapsed: 0, error: null, notice: null, engineUsed: null, outW: 0, outH: 0, outBytes: 0, url: null, kind: null, mime: null, frames: 0 });
+    setJob({ status: 'idle', stage: '', progress: 0, elapsed: 0, error: null, notice: null, engineUsed: null, codecUsed: null, outW: 0, outH: 0, outBytes: 0, url: null, kind: null, mime: null, frames: 0 });
 
     const url = URL.createObjectURL(f);
     srcUrlRef.current = url;
@@ -1165,37 +1143,28 @@ export default function DesktopStudioPage() {
         setSource({ kind: 'image', file: f, url, width: bmp.width, height: bmp.height, duration: 0, bitmap: bmp, video: null });
         setTime(0); setTrimIn(0); setTrimOut(0);
         setView((v) => ({ ...v, zoom: 1, panX: 0, panY: 0, split: 50 }));
-        patch({ engine: paramsRef.current.engine });
         sfx.open();
         toast(`Loaded ${f.name} · ${bmp.width}×${bmp.height}`, 'ok');
         if (!wide) setPane('stage');
-      } catch {
-        toast('Could not decode that image.', 'warn'); sfx.fail();
-      }
+      } catch { toast('Could not decode that image.', 'warn'); sfx.fail(); }
       return;
     }
 
-    const v = hiddenVideoRef.current;
-    if (!v) return;
-
+    const v = hiddenVideoRef.current; if (!v) return;
     const ok = await new Promise<boolean>((resolve) => {
       const done = (good: boolean) => {
         v.onloadedmetadata = null; v.onerror = null;
-        window.clearTimeout(timer);
-        resolve(good);
+        window.clearTimeout(timer); resolve(good);
       };
-      const timer = window.setTimeout(() => done(false), 15000);
+      const timer = window.setTimeout(() => done(false), 20000);
       v.onloadedmetadata = () => done(true);
       v.onerror = () => done(false);
-      v.src = url;
-      v.load();
+      v.src = url; v.load();
     });
 
     if (!ok || !v.videoWidth) {
-      toast('This browser cannot decode that clip. Try MP4 (H.264) or WebM — HEVC is not supported in Chrome.', 'warn');
-      sfx.fail();
-      URL.revokeObjectURL(url); srcUrlRef.current = null;
-      return;
+      toast('This browser cannot decode that clip. HEVC is unsupported in Chromium — try H.264 MP4 or WebM.', 'warn');
+      sfx.fail(); URL.revokeObjectURL(url); srcUrlRef.current = null; return;
     }
 
     const duration = isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
@@ -1204,7 +1173,6 @@ export default function DesktopStudioPage() {
     setView((vw) => ({ ...vw, zoom: 1, panX: 0, panY: 0, split: 50 }));
     patch({ engine: 'dsp' });
     lastDrawRef.current = { t: -1, sig: '' };
-
     try { v.currentTime = 0; } catch { /* ignore */ }
     sfx.open();
     toast(`Loaded ${f.name} · ${v.videoWidth}×${v.videoHeight} · ${formatTime(duration)}`, 'ok');
@@ -1216,7 +1184,7 @@ export default function DesktopStudioPage() {
     await loadFile(new File([blob], 'reaganxs-test-chart.png', { type: 'image/png' }));
   }, [loadFile]);
 
-  /* ── preview render loop ── */
+  /* preview loop */
   const previewDims = useCallback((src: Source) => {
     const t = targetDims(src, paramsRef.current);
     const cap = 1240;
@@ -1226,13 +1194,10 @@ export default function DesktopStudioPage() {
 
   useEffect(() => {
     if (!source) return;
-    let raf = 0;
-    let frames = 0;
-    let mark = performance.now();
-
+    let raf = 0, frames = 0, mark = performance.now();
     const sig = () => {
       const p = paramsRef.current;
-      return `${p.denoise}|${p.deband}|${p.contrast}|${p.saturation}|${p.sharpen}|${p.grain}|${p.scale}|${p.resolution}`;
+      return `${p.denoise}|${p.deband}|${p.contrast}|${p.saturation}|${p.sharpen}|${p.grain}|${p.scale}|${p.resolution}|${p.maxSide}`;
     };
 
     const drawStill = () => {
@@ -1240,8 +1205,7 @@ export default function DesktopStudioPage() {
       if (!before || !after || !source.bitmap) return;
       const base = neuralBitmap || source.bitmap;
       const { w: pw, h: ph } = previewDims(source);
-      before.width = pw; before.height = ph;
-      after.width = pw; after.height = ph;
+      before.width = pw; before.height = ph; after.width = pw; after.height = ph;
       const bc = before.getContext('2d');
       const ac = after.getContext('2d', { willReadFrequently: true });
       if (!bc || !ac) return;
@@ -1252,22 +1216,19 @@ export default function DesktopStudioPage() {
       ac.putImageData(data, 0, 0);
     };
 
-    const drawVideo = (force: boolean) => {
+    const drawVideo = () => {
       const v = hiddenVideoRef.current;
       const before = beforeRef.current, after = afterRef.current;
       if (!v || !before || !after || v.readyState < 2) return;
-      const t = v.currentTime;
-      const s = sig();
-      if (!force && Math.abs(t - lastDrawRef.current.t) < 0.001 && s === lastDrawRef.current.sig) return;
+      const t = v.currentTime, s = sig();
+      if (Math.abs(t - lastDrawRef.current.t) < 0.001 && s === lastDrawRef.current.sig) return;
       lastDrawRef.current = { t, sig: s };
-
       const { w: pw, h: ph } = previewDims(source);
       if (before.width !== pw) { before.width = pw; before.height = ph; }
       if (after.width !== pw) { after.width = pw; after.height = ph; }
       const bc = before.getContext('2d');
       const ac = after.getContext('2d', { willReadFrequently: true });
       if (!bc || !ac) return;
-
       bc.drawImage(v, 0, 0, pw, ph);
       ac.drawImage(v, 0, 0, pw, ph);
       const data = ac.getImageData(0, 0, pw, ph);
@@ -1283,7 +1244,7 @@ export default function DesktopStudioPage() {
     }
 
     const loop = () => {
-      drawVideo(false);
+      drawVideo();
       const v = hiddenVideoRef.current;
       if (v && !v.paused && !v.ended) {
         setTime(v.currentTime);
@@ -1298,20 +1259,17 @@ export default function DesktopStudioPage() {
     return () => cancelAnimationFrame(raf);
   }, [source, neuralBitmap, params, previewDims]);
 
-  /* ── transport ── */
+  /* transport */
   const seekTo = useCallback((t: number) => {
-    const src = sourceRef.current;
-    const v = hiddenVideoRef.current;
+    const src = sourceRef.current, v = hiddenVideoRef.current;
     if (!src || src.kind !== 'video' || !v) return;
-    const clamped = clamp(t, 0, src.duration || 0);
-    try { v.currentTime = clamped; } catch { /* ignore */ }
-    setTime(clamped);
-    lastDrawRef.current.t = -1;
+    const c = clamp(t, 0, src.duration || 0);
+    try { v.currentTime = c; } catch { /* ignore */ }
+    setTime(c); lastDrawRef.current.t = -1;
   }, []);
 
   const togglePlay = useCallback(() => {
-    const src = sourceRef.current;
-    const v = hiddenVideoRef.current;
+    const src = sourceRef.current, v = hiddenVideoRef.current;
     if (!src || src.kind !== 'video' || !v) return;
     if (v.paused) {
       if (trimRef.current.out > 0 && v.currentTime >= trimRef.current.out - 0.05) {
@@ -1322,14 +1280,11 @@ export default function DesktopStudioPage() {
       void v.play().then(() => { setPlaying(true); sfx.tick(); }).catch(() => {
         toast('Playback blocked — click the stage once, then press play.', 'warn');
       });
-    } else {
-      v.pause(); setPlaying(false); sfx.tick();
-    }
+    } else { v.pause(); setPlaying(false); sfx.tick(); }
   }, [ensureAudioGraph, sfx, toast]);
 
   const stepFrame = useCallback((dir: 1 | -1) => {
-    const src = sourceRef.current;
-    const v = hiddenVideoRef.current;
+    const src = sourceRef.current, v = hiddenVideoRef.current;
     if (!src || src.kind !== 'video' || !v) return;
     v.pause(); setPlaying(false);
     seekTo(v.currentTime + dir / (paramsRef.current.fps || 30));
@@ -1341,7 +1296,7 @@ export default function DesktopStudioPage() {
     if (v) v.playbackRate = params.speed;
   }, [params.speed]);
 
-  /* ── still image pipeline ── */
+  /* still pipeline */
   const runImage = useCallback(async () => {
     const src = sourceRef.current;
     if (!src || src.kind !== 'image' || !src.bitmap || job.status === 'running') return;
@@ -1351,9 +1306,8 @@ export default function DesktopStudioPage() {
     jobTimer.current = window.setInterval(() => {
       setJob((j) => (j.status === 'running' ? { ...j, elapsed: performance.now() - started } : j));
     }, 80);
-
     const setStage = (stage: string, progress: number) => setJob((j) => ({ ...j, stage, progress }));
-    setJob({ status: 'running', stage: 'decode', progress: 4, elapsed: 0, error: null, notice: null, engineUsed: null, outW: 0, outH: 0, outBytes: 0, url: null, kind: 'image', mime: null, frames: 1 });
+    setJob({ status: 'running', stage: 'decode', progress: 4, elapsed: 0, error: null, notice: null, engineUsed: null, codecUsed: null, outW: 0, outH: 0, outBytes: 0, url: null, kind: 'image', mime: null, frames: 1 });
     sfx.select();
     const yieldFrame = () => new Promise<void>((r) => window.setTimeout(r, 0));
 
@@ -1370,8 +1324,9 @@ export default function DesktopStudioPage() {
       } else if (p.engine === 'neural') {
         setStage('neural', 12); await yieldFrame();
         try {
-          const mod = await import('@/lib/restore');
-          const blob: Blob = await mod.restoreImage(src.file, activeModel.id);
+          const mod = restoreModRef.current ?? (await import('@/lib/restore'));
+          restoreModRef.current = mod as typeof restoreModRef.current;
+          const blob = await mod.restoreImage(src.file, activeModel.id);
           const bmp = await createImageBitmap(blob);
           if (abortRef.current) { bmp.close(); throw new Error('cancelled'); }
           setNeuralBitmap((old) => { old?.close(); return bmp; });
@@ -1388,9 +1343,8 @@ export default function DesktopStudioPage() {
       setStage('upscale', 44); await yieldFrame();
 
       const factor = engineUsed === 'neural' ? 1 : p.scale;
-      const shrink = Math.min(1, 4096 / Math.max(base.width * factor, base.height * factor));
-      const tw = Math.max(2, Math.round(base.width * factor * shrink));
-      const th = Math.max(2, Math.round(base.height * factor * shrink));
+      const shrink = Math.min(1, p.maxSide / Math.max(base.width * factor, base.height * factor));
+      const tw = even(base.width * factor * shrink), th = even(base.height * factor * shrink);
 
       const work = document.createElement('canvas');
       work.width = tw; work.height = th;
@@ -1440,11 +1394,12 @@ export default function DesktopStudioPage() {
         thumb: thumbC.toDataURL('image/jpeg', 0.6),
         params: { ...p, quality: usedQuality },
         srcBytes: src.file.size, outBytes: blob.size,
-        w: work.width, h: work.height, kind: 'image' as MediaKind, engine: engineUsed, duration: 0,
-      }, ...h].slice(0, 8));
+        w: work.width, h: work.height, kind: 'image' as MediaKind,
+        engine: engineUsed, codec: null, duration: 0,
+      }, ...h].slice(0, 12));
 
       if (jobTimer.current) window.clearInterval(jobTimer.current);
-      setJob({ status: 'done', stage: 'encode', progress: 100, elapsed: performance.now() - started, error: null, notice, engineUsed, outW: work.width, outH: work.height, outBytes: blob.size, url, kind: 'image', mime, frames: 1 });
+      setJob({ status: 'done', stage: 'encode', progress: 100, elapsed: performance.now() - started, error: null, notice, engineUsed, codecUsed: null, outW: work.width, outH: work.height, outBytes: blob.size, url, kind: 'image', mime, frames: 1 });
       sfx.success();
       toast(`Restored ${work.width}×${work.height} · ${formatBytes(blob.size)}`, 'ok');
     } catch (e) {
@@ -1456,27 +1411,30 @@ export default function DesktopStudioPage() {
     }
   }, [job.status, activeModel, neuralBitmap, neuralFor, sfx, toast]);
 
-  /* ── video export ── */
+  /* video export — AV1 first, VP9 only fallback */
   const runVideo = useCallback(async () => {
-    const src = sourceRef.current;
-    const v = hiddenVideoRef.current;
+    const src = sourceRef.current, v = hiddenVideoRef.current;
     if (!src || src.kind !== 'video' || !v || job.status === 'running') return;
 
     const p = paramsRef.current;
-    const mime = pickVideoMime(p.codec, p.audio);
-    if (!mime) {
-      toast('This browser has no royalty-free WebM encoder. Use Chrome, Edge or Firefox.', 'warn');
+    let picked = probeMime(p.codec, p.audio);
+    let audioDropped = false;
+    if (!picked && p.audio) { picked = probeMime(p.codec, false); audioDropped = !!picked; }
+    if (!picked) {
+      toast('No AV1 or VP9 encoder in this browser. Studio never falls back to VP8 or H.264 — use Chrome, Edge or Firefox.', 'warn');
       sfx.fail(); return;
     }
 
     const inPt = clamp(trimRef.current.in, 0, src.duration);
     const outPt = clamp(trimRef.current.out || src.duration, inPt + 0.1, src.duration);
     const span = outPt - inPt;
-    if (span < 0.15) { toast('Trim range is too short — set at least 0.15s.', 'warn'); sfx.fail(); return; }
+    if (span < 0.1) { toast('Trim range is too short — set at least 0.1s.', 'warn'); sfx.fail(); return; }
 
     abortRef.current = false;
+    neuralBusyRef.current = false;
     const started = performance.now();
     const { w, h } = targetDims(src, p);
+    const vBps = effectiveBitrate(p, span);
 
     const canvas = exportCanvasRef.current ?? document.createElement('canvas');
     exportCanvasRef.current = canvas;
@@ -1484,79 +1442,98 @@ export default function DesktopStudioPage() {
     const ctx = canvas.getContext('2d', { willReadFrequently: true, alpha: false });
     if (!ctx) { toast('Canvas unavailable.', 'warn'); sfx.fail(); return; }
 
+    const nCanvas = neuralCanvasRef.current ?? document.createElement('canvas');
+    neuralCanvasRef.current = nCanvas;
+
     v.pause(); setPlaying(false);
     if (jobTimer.current) window.clearInterval(jobTimer.current);
     jobTimer.current = window.setInterval(() => {
       setJob((j) => (j.status === 'running' ? { ...j, elapsed: performance.now() - started } : j));
     }, 80);
 
-    setJob({ status: 'running', stage: 'decode', progress: 2, elapsed: 0, error: null, notice: null, engineUsed: 'dsp', outW: w, outH: h, outBytes: 0, url: null, kind: 'video', mime, frames: 0 });
+    setJob({
+      status: 'running', stage: 'decode', progress: 2, elapsed: 0, error: null, notice: null,
+      engineUsed: p.neuralVideo ? 'neural' : 'dsp', codecUsed: picked.codec,
+      outW: w, outH: h, outBytes: 0, url: null, kind: 'video', mime: picked.mime, frames: 0,
+    });
     sfx.select();
 
-    /* audio routing */
+    /* audio */
     let audioTracks: MediaStreamTrack[] = [];
     let destNode: MediaStreamAudioDestinationNode | null = null;
+    const wantAudio = p.audio && !audioDropped;
     const actx = ensureAudioGraph();
-    if (p.audio && actx && audioSrcRef.current) {
+    if (wantAudio && actx && audioSrcRef.current) {
       try {
         destNode = actx.createMediaStreamDestination();
         audioSrcRef.current.connect(destNode);
-        audioDestRef.current = destNode;
         audioTracks = destNode.stream.getAudioTracks();
       } catch { audioTracks = []; }
     }
 
-    const fps = p.fps;
-    const stream = canvas.captureStream(fps);
+    const stream = canvas.captureStream(p.fps);
     audioTracks.forEach((t) => stream.addTrack(t));
 
     let recorder: MediaRecorder;
     try {
       recorder = new MediaRecorder(stream, {
-        mimeType: mime,
-        videoBitsPerSecond: Math.round(p.bitrate * 1_000_000),
+        mimeType: picked.mime,
+        videoBitsPerSecond: vBps,
         audioBitsPerSecond: 96_000,
       });
     } catch {
+      toast(`Recorder rejected ${picked.codec.toUpperCase()}. Retrying VP9.`, 'warn');
+      const alt = probeMime('vp9', wantAudio);
+      if (!alt) {
+        setJob((j) => ({ ...j, status: 'error', error: 'No usable AV1/VP9 encoder' }));
+        sfx.fail(); return;
+      }
+      picked = alt;
       try {
-        recorder = new MediaRecorder(stream, { mimeType: 'video/webm' });
+        recorder = new MediaRecorder(stream, { mimeType: alt.mime, videoBitsPerSecond: vBps, audioBitsPerSecond: 96_000 });
       } catch {
-        toast('Recorder could not start with a royalty-free codec.', 'warn');
-        sfx.fail();
-        setJob((j) => ({ ...j, status: 'error', error: 'No WebM encoder available' }));
-        return;
+        setJob((j) => ({ ...j, status: 'error', error: 'Recorder could not start' }));
+        sfx.fail(); return;
       }
     }
     recorderRef.current = recorder;
+    const codecUsed: VideoCodec = picked.codec;
 
     const chunks: Blob[] = [];
     recorder.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
-
     const finished = new Promise<Blob>((resolve, reject) => {
-      recorder.onstop = () => resolve(new Blob(chunks, { type: mime }));
+      recorder.onstop = () => resolve(new Blob(chunks, { type: picked!.mime }));
       recorder.onerror = () => reject(new Error('Recorder error during capture'));
     });
 
-    /* seek to in-point */
     await new Promise<void>((resolve) => {
       const on = () => { v.removeEventListener('seeked', on); resolve(); };
       v.addEventListener('seeked', on);
       try { v.currentTime = inPt; } catch { v.removeEventListener('seeked', on); resolve(); }
-      window.setTimeout(() => { v.removeEventListener('seeked', on); resolve(); }, 2500);
+      window.setTimeout(() => { v.removeEventListener('seeked', on); resolve(); }, 3000);
     });
 
-    /* prime first frame so the stream opens with real content */
     ctx.drawImage(v, 0, 0, w, h);
     try {
       const first = ctx.getImageData(0, 0, w, h);
       applyChain(first, p, 0);
       ctx.putImageData(first, 0, 0);
-    } catch { /* tainted or OOM — keep raw frame */ }
+    } catch { /* keep raw */ }
 
-    let frameCount = 0;
-    let stageMark = 0;
+    let frameCount = 0, stageMark = 0, neuralFrames = 0;
+    const useNeural = p.neuralVideo;
+    let mod: { restoreImage: (f: File, m: ModelId) => Promise<Blob> } | null = null;
+    if (useNeural) {
+      try {
+        mod = (restoreModRef.current ?? (await import('@/lib/restore'))) as typeof mod;
+        restoreModRef.current = mod;
+      } catch { mod = null; }
+    }
+
     const stageFor = (r: number) => {
-      const names = ['denoise', 'deband', 'grade', 'sharpen', 'grain', 'encode'];
+      const names = useNeural
+        ? ['neural', 'denoise', 'deband', 'grade', 'sharpen', 'encode']
+        : ['denoise', 'deband', 'grade', 'sharpen', 'grain', 'encode'];
       return names[Math.min(names.length - 1, Math.floor(r * names.length))];
     };
 
@@ -1568,34 +1545,54 @@ export default function DesktopStudioPage() {
       sfx.fail(); return;
     }
     setPlaying(true);
-    setJob((j) => ({ ...j, stage: 'denoise', progress: 4 }));
+    setJob((j) => ({ ...j, stage: stageFor(0), progress: 4 }));
 
     const cleanupAudio = () => {
       if (destNode && audioSrcRef.current) {
         try { audioSrcRef.current.disconnect(destNode); } catch { /* ignore */ }
       }
-      audioDestRef.current = null;
       stream.getTracks().forEach((t) => { if (t.kind === 'video') t.stop(); });
     };
 
-    const tick = () => {
+    let processing = false;
+    const tick = async () => {
       if (abortRef.current) {
         try { recorder.stop(); } catch { /* ignore */ }
-        v.pause(); setPlaying(false);
-        return;
+        v.pause(); setPlaying(false); return;
       }
+      if (processing) { exportRafRef.current = requestAnimationFrame(tick); return; }
+      processing = true;
+
       const t = v.currentTime;
       const ratio = clamp((t - inPt) / span, 0, 1);
 
       try {
         ctx.drawImage(v, 0, 0, w, h);
+
+        if (useNeural && mod && !neuralBusyRef.current) {
+          neuralBusyRef.current = true;
+          try {
+            const ns = Math.min(1, 384 / Math.max(w, h));
+            nCanvas.width = Math.max(2, Math.round(w * ns));
+            nCanvas.height = Math.max(2, Math.round(h * ns));
+            nCanvas.getContext('2d')!.drawImage(v, 0, 0, nCanvas.width, nCanvas.height);
+            const fb = await canvasToBlob(nCanvas, 'image/png', 1);
+            const out = await mod.restoreImage(new File([fb], 'f.png', { type: 'image/png' }), paramsRef.current.model);
+            const bmp = await createImageBitmap(out);
+            ctx.drawImage(bmp, 0, 0, w, h);
+            bmp.close();
+            neuralFrames++;
+          } catch { /* keep DSP frame */ }
+          neuralBusyRef.current = false;
+        }
+
         const data = ctx.getImageData(0, 0, w, h);
         applyChain(data, paramsRef.current, frameCount);
         ctx.putImageData(data, 0, 0);
         frameCount++;
       } catch { /* keep last good frame */ }
 
-      setTime(t);
+      setTime(v.currentTime);
       const now = performance.now();
       if (now - stageMark > 220) {
         stageMark = now;
@@ -1604,10 +1601,12 @@ export default function DesktopStudioPage() {
           : j));
       }
 
-      if (v.ended || t >= outPt - 0.005) {
+      processing = false;
+
+      if (abortRef.current || v.ended || v.currentTime >= outPt - 0.005) {
         v.pause(); setPlaying(false);
         setJob((j) => ({ ...j, stage: 'encode', progress: 97 }));
-        window.setTimeout(() => { try { recorder.stop(); } catch { /* ignore */ } }, 180);
+        window.setTimeout(() => { try { recorder.stop(); } catch { /* ignore */ } }, 200);
         return;
       }
       exportRafRef.current = requestAnimationFrame(tick);
@@ -1615,21 +1614,24 @@ export default function DesktopStudioPage() {
     exportRafRef.current = requestAnimationFrame(tick);
 
     try {
-      let blob = await finished;
+      const blob = await finished;
       cleanupAudio();
       if (exportRafRef.current) cancelAnimationFrame(exportRafRef.current);
       v.pause(); setPlaying(false);
-
       if (abortRef.current) throw new Error('cancelled');
 
-      let notice: string | null = null;
-      let usedBitrate = p.bitrate;
-
-      if (p.optimize && blob.size > src.file.size) {
-        notice = `Output exceeded source (${formatBytes(blob.size)} vs ${formatBytes(src.file.size)}). Lower the bitrate slider and re-export to hit the size gate.`;
+      const notes: string[] = [];
+      if (p.codec === 'av1' && codecUsed === 'vp9') {
+        notes.push('AV1 encoder unavailable in this browser — exported VP9. VP8 and H.264 are never used.');
       }
-      if (!p.audio || audioTracks.length === 0) {
-        notice = notice ?? 'Exported without an audio track — the source may have no audio, or the browser blocked audio capture.';
+      if (audioDropped || (p.audio && audioTracks.length === 0)) {
+        notes.push('Exported without audio — the source may have no audio track, or the browser blocked capture.');
+      }
+      if (useNeural) {
+        notes.push(`Neural applied to ${neuralFrames} of ${frameCount} captured frames. Realtime capture cannot wait for a transformer — raise the fps meter by lowering resolution, or use Restore poster for a full-quality keyframe.`);
+      }
+      if (p.optimize && blob.size > src.file.size) {
+        notes.push(`Output exceeds source (${formatBytes(blob.size)} vs ${formatBytes(src.file.size)}). Switch to Target size mode or lower the bitrate.`);
       }
 
       if (resultUrlRef.current) URL.revokeObjectURL(resultUrlRef.current);
@@ -1645,19 +1647,21 @@ export default function DesktopStudioPage() {
       setHistory((hh) => [{
         id: `${Date.now()}`, name: src.file.name, at: Date.now(),
         thumb: thumbC.toDataURL('image/jpeg', 0.6),
-        params: { ...p, bitrate: usedBitrate },
+        params: { ...p },
         srcBytes: src.file.size, outBytes: blob.size,
-        w, h, kind: 'video' as MediaKind, engine: 'dsp' as Engine, duration: span / p.speed,
-      }, ...hh].slice(0, 8));
+        w, h, kind: 'video' as MediaKind, engine: useNeural ? 'neural' as Engine : 'dsp' as Engine,
+        codec: codecUsed, duration: span / p.speed,
+      }, ...hh].slice(0, 12));
 
       if (jobTimer.current) window.clearInterval(jobTimer.current);
       setJob({
         status: 'done', stage: 'encode', progress: 100, elapsed: performance.now() - started,
-        error: null, notice, engineUsed: 'dsp', outW: w, outH: h, outBytes: blob.size,
-        url, kind: 'video', mime, frames: frameCount,
+        error: null, notice: notes.length ? notes.join(' ') : null,
+        engineUsed: useNeural ? 'neural' : 'dsp', codecUsed,
+        outW: w, outH: h, outBytes: blob.size, url, kind: 'video', mime: picked.mime, frames: frameCount,
       });
       sfx.success();
-      toast(`Exported ${w}×${h} · ${frameCount} frames · ${formatBytes(blob.size)}`, 'ok');
+      toast(`${codecUsed.toUpperCase()} · ${w}×${h} · ${frameCount} frames · ${formatBytes(blob.size)}`, 'ok');
     } catch (e) {
       cleanupAudio();
       if (exportRafRef.current) cancelAnimationFrame(exportRafRef.current);
@@ -1669,14 +1673,13 @@ export default function DesktopStudioPage() {
       else { sfx.fail(); toast('Export failed — see the run panel.', 'warn'); }
     } finally {
       recorderRef.current = null;
+      neuralBusyRef.current = false;
     }
   }, [job.status, ensureAudioGraph, sfx, toast]);
 
   const runProcess = useCallback(() => {
-    const src = sourceRef.current;
-    if (!src) return;
-    if (src.kind === 'video') void runVideo();
-    else void runImage();
+    const src = sourceRef.current; if (!src) return;
+    if (src.kind === 'video') void runVideo(); else void runImage();
   }, [runVideo, runImage]);
 
   const cancelRun = useCallback(() => {
@@ -1686,34 +1689,36 @@ export default function DesktopStudioPage() {
     try { recorderRef.current?.stop(); } catch { /* ignore */ }
   }, []);
 
-  /* ── neural poster from current video frame ── */
   const restorePoster = useCallback(async () => {
-    const src = sourceRef.current;
-    const v = hiddenVideoRef.current;
+    const src = sourceRef.current, v = hiddenVideoRef.current;
     if (!src || src.kind !== 'video' || !v) return;
     v.pause(); setPlaying(false);
     try {
       const c = document.createElement('canvas');
-      const s = Math.min(1, 512 / Math.max(src.width, src.height));
-      c.width = Math.max(2, Math.round(src.width * s));
-      c.height = Math.max(2, Math.round(src.height * s));
+      const s = Math.min(1, 640 / Math.max(src.width, src.height));
+      c.width = even(src.width * s); c.height = even(src.height * s);
       c.getContext('2d')!.drawImage(v, 0, 0, c.width, c.height);
       const blob = await canvasToBlob(c, 'image/png', 1);
-      const mod = await import('@/lib/restore');
+      const mod = restoreModRef.current ?? (await import('@/lib/restore'));
+      restoreModRef.current = mod as typeof restoreModRef.current;
       const out = await mod.restoreImage(new File([blob], 'poster.png', { type: 'image/png' }), activeModel.id);
+      const bmp = await createImageBitmap(out);
       if (resultUrlRef.current) URL.revokeObjectURL(resultUrlRef.current);
       const url = URL.createObjectURL(out);
       resultUrlRef.current = url;
-      setJob((j) => ({ ...j, status: 'done', kind: 'image', url, outBytes: out.size, mime: 'image/png', notice: `Poster frame restored with ${activeModel.name}. Video export always uses the realtime DSP chain.` }));
+      setJob((j) => ({
+        ...j, status: 'done', kind: 'image', url, outBytes: out.size, mime: 'image/png',
+        outW: bmp.width, outH: bmp.height, codecUsed: null, engineUsed: 'neural',
+        notice: `Poster restored with ${activeModel.name} at ${bmp.width}×${bmp.height}. Video export uses the realtime chain.`,
+      }));
+      bmp.close();
       sfx.success();
       toast(`Poster restored · ${activeModel.name} · ${formatBytes(out.size)}`, 'ok');
     } catch {
-      sfx.fail();
-      toast('Neural poster failed — weights unavailable on this device.', 'warn');
+      sfx.fail(); toast('Neural poster failed — weights unavailable on this device.', 'warn');
     }
   }, [activeModel, sfx, toast]);
 
-  /* ── export ── */
   const exportResult = useCallback(() => {
     if (!job.url) { toast('Run the pipeline first to produce an export.', 'warn'); return; }
     const src = sourceRef.current;
@@ -1721,14 +1726,13 @@ export default function DesktopStudioPage() {
     a.href = job.url;
     const base = (src?.file.name || 'frame').replace(/\.[^.]+$/, '');
     a.download = job.kind === 'video'
-      ? `${base}_rx_${job.outW}x${job.outH}.webm`
+      ? `${base}_rx_${job.codecUsed ?? 'av1'}_${job.outW}x${job.outH}.webm`
       : `${base}_rx_${job.outW}x${job.outH}.${params.format === 'jpeg' ? 'jpg' : params.format}`;
     a.click();
-    sfx.select();
-    toast('Export saved to your downloads.', 'ok');
-  }, [job.url, job.kind, job.outW, job.outH, params.format, sfx, toast]);
+    sfx.select(); toast('Export saved to your downloads.', 'ok');
+  }, [job.url, job.kind, job.codecUsed, job.outW, job.outH, params.format, sfx, toast]);
 
-  /* ── ffmpeg graph ── */
+  /* ffmpeg mirror */
   const ffmpegChain = useMemo(() => {
     const src = sourceRef.current;
     const dn = (params.denoise / 100) * 3;
@@ -1739,11 +1743,10 @@ export default function DesktopStudioPage() {
       parts.push(`eq=contrast=${(1 + params.contrast / 100).toFixed(3)}:saturation=${(1 + params.saturation / 100).toFixed(3)}`);
     if (params.sharpen > 0) parts.push(`cas=${((params.sharpen / 100) * 0.8).toFixed(2)}`);
     if (params.grain > 0) parts.push(`noise=alls=${Math.round((params.grain / 100) * 14)}:allf=t`);
-
     if (src?.kind === 'video') {
       const t = targetDims(src, params);
       parts.unshift(`scale=${t.w}:${t.h}:flags=lanczos+accurate_rnd`);
-      if (params.fps) parts.push(`fps=${params.fps}`);
+      parts.push(`fps=${params.fps}`);
     } else if (params.scale !== 1) {
       parts.unshift(`scale=iw*${params.scale}:ih*${params.scale}:flags=lanczos+accurate_rnd`);
     }
@@ -1755,14 +1758,16 @@ export default function DesktopStudioPage() {
     if (src?.kind !== 'video') return `-vf "${ffmpegChain}"`;
     const trim = trimOut > trimIn ? `-ss ${trimIn.toFixed(2)} -to ${trimOut.toFixed(2)} ` : '';
     const audio = params.audio ? '-c:a libopus -b:a 96k -ac 2 -ar 48000' : '-an';
-    return `ffmpeg ${trim}-i input.mp4 -vf "${ffmpegChain}" -c:v libvpx-vp9 -crf 32 -b:v 0 -row-mt 1 -deadline good -cpu-used 2 ${audio} output.webm`;
-  }, [ffmpegChain, source, trimIn, trimOut, params.audio]);
+    const bps = effectiveBitrate(params, Math.max(0.1, trimOut - trimIn));
+    const video = params.codec === 'av1'
+      ? `-c:v libsvtav1 -preset 6 -crf 30 -svtav1-params lp=4:tune=0 -b:v ${Math.round(bps / 1000)}k -maxrate ${Math.round(bps / 1000)}k`
+      : `-c:v libvpx-vp9 -crf 30 -b:v ${Math.round(bps / 1000)}k -row-mt 1 -deadline good -cpu-used 2`;
+    return `ffmpeg ${trim}-i input.mp4 -vf "${ffmpegChain}" ${video} ${audio} output.webm`;
+  }, [ffmpegChain, source, trimIn, trimOut, params]);
 
   const copyChain = useCallback(async () => {
-    try {
-      await navigator.clipboard.writeText(ffmpegCommand);
-      sfx.select(); toast('FFmpeg command copied.', 'ok');
-    } catch { toast('Clipboard blocked — select the graph text manually.', 'warn'); }
+    try { await navigator.clipboard.writeText(ffmpegCommand); sfx.select(); toast('FFmpeg command copied.', 'ok'); }
+    catch { toast('Clipboard blocked — select the text manually.', 'warn'); }
   }, [ffmpegCommand, sfx, toast]);
 
   const randomize = useCallback(() => {
@@ -1776,9 +1781,24 @@ export default function DesktopStudioPage() {
   }, [patch, sfx, toast]);
 
   const resetParams = useCallback(() => {
-    setParams((p) => ({ ...DEFAULT_PARAMS, model: p.model, engine: p.engine, format: p.format, codec: p.codec }));
+    setParams((p) => ({ ...DEFAULT_PARAMS, model: p.model, codec: p.codec, resolution: p.resolution, maxSide: p.maxSide }));
     sfx.tick(); toast('Chain reset to defaults.', 'info');
   }, [sfx, toast]);
+
+  const savePreset = useCallback(() => {
+    const name = presetName.trim();
+    if (!name) { toast('Give the preset a name first.', 'warn'); sfx.fail(); return; }
+    const p = paramsRef.current;
+    const patchObj: Partial<Params> = {
+      denoise: p.denoise, deband: p.deband, contrast: p.contrast, saturation: p.saturation,
+      sharpen: p.sharpen, grain: p.grain, scale: p.scale, resolution: p.resolution,
+      maxSide: p.maxSide, bitrate: p.bitrate, rateMode: p.rateMode, targetMB: p.targetMB,
+      fps: p.fps, codec: p.codec, speed: p.speed,
+    };
+    setUserPresets((u) => [{ id: `${Date.now()}`, name, patch: patchObj }, ...u].slice(0, 16));
+    setPresetName(''); setSavingPreset(false);
+    sfx.success(); toast(`Preset saved · ${name}`, 'ok');
+  }, [presetName, sfx, toast]);
 
   const signOut = useCallback(() => {
     cancelRun(); teardownSource();
@@ -1795,35 +1815,25 @@ export default function DesktopStudioPage() {
     else toast('Use your browser menu → Install ReaganXS.', 'info');
   }, [installEvt, sfx, toast]);
 
-  /* ── shortcuts ── */
+  /* shortcuts */
   useEffect(() => {
     if (!session) return;
     const onKey = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
       const tag = (e.target as HTMLElement)?.tagName;
       const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
-      const isVideo = sourceRef.current?.kind === 'video';
+      const isVid = sourceRef.current?.kind === 'video';
 
       if (mod && e.key.toLowerCase() === 'o') { e.preventDefault(); inputRef.current?.click(); }
       else if (mod && e.key === 'Enter') { e.preventDefault(); runProcess(); }
       else if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); exportResult(); }
       else if (mod && e.key.toLowerCase() === 'r') { e.preventDefault(); resetParams(); }
-      else if (e.key === 'Escape') {
-        if (helpOpen) setHelpOpen(false);
-        else if (job.status === 'running') cancelRun();
-      }
-      else if (!typing && e.key === ' ') {
-        e.preventDefault();
-        if (isVideo) togglePlay(); else setHolding(true);
-      }
-      else if (!typing && isVideo && e.key === 'ArrowLeft') { e.preventDefault(); stepFrame(-1); }
-      else if (!typing && isVideo && e.key === 'ArrowRight') { e.preventDefault(); stepFrame(1); }
-      else if (!typing && isVideo && e.key.toLowerCase() === 'i') {
-        setTrimIn(clamp(hiddenVideoRef.current?.currentTime ?? 0, 0, trimOut - 0.1)); sfx.tick();
-      }
-      else if (!typing && isVideo && e.key.toLowerCase() === 'o' && !mod) {
-        setTrimOut(clamp(hiddenVideoRef.current?.currentTime ?? 0, trimIn + 0.1, sourceRef.current?.duration ?? 0)); sfx.tick();
-      }
+      else if (e.key === 'Escape') { if (helpOpen) setHelpOpen(false); else if (job.status === 'running') cancelRun(); }
+      else if (!typing && e.key === ' ') { e.preventDefault(); if (isVid) togglePlay(); else setHolding(true); }
+      else if (!typing && isVid && e.key === 'ArrowLeft') { e.preventDefault(); stepFrame(-1); }
+      else if (!typing && isVid && e.key === 'ArrowRight') { e.preventDefault(); stepFrame(1); }
+      else if (!typing && isVid && e.key.toLowerCase() === 'i') { setTrimIn(clamp(hiddenVideoRef.current?.currentTime ?? 0, 0, trimOut - 0.1)); sfx.tick(); }
+      else if (!typing && isVid && e.key.toLowerCase() === 'o' && !mod) { setTrimOut(clamp(hiddenVideoRef.current?.currentTime ?? 0, trimIn + 0.1, sourceRef.current?.duration ?? 0)); sfx.tick(); }
       else if (!typing && !mod && ['1', '2', '3'].includes(e.key)) {
         const m = MODELS[Number(e.key) - 1];
         if (m) { patch({ model: m.id }); sfx.select(); }
@@ -1836,17 +1846,15 @@ export default function DesktopStudioPage() {
     return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('keyup', onUp); };
   }, [session, runProcess, exportResult, resetParams, cancelRun, job.status, helpOpen, patch, sfx, togglePlay, stepFrame, trimIn, trimOut]);
 
-  /* ── stage interaction ── */
+  /* stage */
   const onSplitDown = (e: RPointerEvent<HTMLDivElement>) => {
     e.stopPropagation(); splitDrag.current = true;
     (e.target as HTMLElement).setPointerCapture(e.pointerId);
   };
   const onStageMove = (e: RPointerEvent<HTMLDivElement>) => {
-    const rect = stageRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    if (splitDrag.current) {
-      setView((v) => ({ ...v, split: clamp(((e.clientX - rect.left) / rect.width) * 100, 2, 98) }));
-    } else if (panDrag.current) {
+    const rect = stageRef.current?.getBoundingClientRect(); if (!rect) return;
+    if (splitDrag.current) setView((v) => ({ ...v, split: clamp(((e.clientX - rect.left) / rect.width) * 100, 2, 98) }));
+    else if (panDrag.current) {
       const d = panDrag.current;
       setView((v) => ({ ...v, panX: d.px + (e.clientX - d.x), panY: d.py + (e.clientY - d.y) }));
     }
@@ -1862,14 +1870,13 @@ export default function DesktopStudioPage() {
     setView((v) => ({ ...v, zoom: clamp(v.zoom * (e.deltaY > 0 ? 0.9 : 1.1), 0.4, 6) }));
   };
 
-  /* ── timeline interaction ── */
-  const timeFromClientX = useCallback((clientX: number) => {
+  /* timeline */
+  const timeFromClientX = useCallback((cx: number) => {
     const rect = timelineRef.current?.getBoundingClientRect();
     const dur = sourceRef.current?.duration ?? 0;
     if (!rect || dur <= 0) return 0;
-    return clamp(((clientX - rect.left) / rect.width) * dur, 0, dur);
+    return clamp(((cx - rect.left) / rect.width) * dur, 0, dur);
   }, []);
-
   const onTimelineDown = (e: RPointerEvent<HTMLDivElement>) => {
     scrubDrag.current = 'play';
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -1887,12 +1894,17 @@ export default function DesktopStudioPage() {
   const duration = source?.duration ?? 0;
   const pctOf = (t: number) => (duration > 0 ? clamp((t / duration) * 100, 0, 100) : 0);
   const outDims = source ? targetDims(source, params) : { w: 0, h: 0 };
+  const span = Math.max(0, trimOut - trimIn);
+  const bps = effectiveBitrate(params, Math.max(0.1, span));
+  const estBytes = (bps / 8 + (params.audio ? 12_000 : 0)) * (span / params.speed);
   const delta = job.outBytes && source ? ((job.outBytes - source.file.size) / source.file.size) * 100 : 0;
   const pixelGain = source && job.outW ? (job.outW * job.outH) / (source.width * source.height) : 0;
   const isVideo = source?.kind === 'video';
   const busy = job.status === 'running';
+  const webSc = source ? webScenarioFor(source.file.size / 1048576, 'video', false) : null;
+  const encoderReady = !!(caps.av1 || caps.vp9);
 
-  /* ── render ── */
+  /* render */
   if (!booted) {
     return (
       <div className="rx-root grid h-full w-full place-items-center bg-[#120d0a] text-[#c9b3a3]">
@@ -1912,7 +1924,7 @@ export default function DesktopStudioPage() {
         <LockScreen
           onSession={(s) => { setSession(s); toast(`Welcome, ${s.email}`, 'ok'); }}
           sfx={sfx} muted={muted} onMute={() => setMuted((m) => !m)}
-          standalone={standalone} installReady={!!installEvt} onInstall={doInstall}
+          standalone={standalone} installReady={!!installEvt} onInstall={doInstall} caps={caps}
         />
       </>
     );
@@ -1925,7 +1937,6 @@ export default function DesktopStudioPage() {
   return (
     <div className="rx-root relative flex h-full w-full flex-col overflow-hidden bg-[#120d0a] text-[#f7ece4]">
       <StyleBlock />
-
       <div className="pointer-events-none absolute inset-0 opacity-70" style={{
         background: 'radial-gradient(900px 460px at 8% -10%, rgba(249,115,22,.14), transparent 60%), radial-gradient(760px 420px at 96% 4%, rgba(192,132,252,.13), transparent 60%), radial-gradient(680px 480px at 50% 118%, rgba(34,211,238,.08), transparent 62%)',
       }} />
@@ -1938,7 +1949,6 @@ export default function DesktopStudioPage() {
           <span className="h-2.5 w-2.5 rounded-full bg-[#fbbf24]/70" />
           <span className="h-2.5 w-2.5 rounded-full bg-[#a3e635]/70" />
         </div>
-
         <div className="ml-1.5 flex items-center gap-2">
           <div className="grid h-6 w-6 place-items-center rounded-md bg-gradient-to-br from-[#f97316] to-[#e879f9] text-black">
             <IcoBolt size={13} />
@@ -1948,18 +1958,17 @@ export default function DesktopStudioPage() {
             <span className="ml-1.5 font-normal text-[#8d7566]">Studio</span>
           </span>
         </div>
-
         <div className="ml-1 hidden items-center gap-1.5 sm:flex">
-          <Chip tone={session.demo ? 'cyan' : session.tier === 'desktop' ? 'violet' : 'orange'}>
-            {session.demo ? 'DEMO SESSION' : session.tier.toUpperCase()}
-          </Chip>
+          <Chip tone="lime"><IcoUnlock size={10} /> UNRESTRICTED</Chip>
           {source ? (
             <Chip tone={isVideo ? 'violet' : 'cyan'}>
               {isVideo ? <IcoFilm size={10} /> : <IcoImage size={10} />}
               {isVideo ? 'VIDEO' : 'STILL'}
             </Chip>
           ) : null}
-          <Chip tone={hw.recorder ? 'lime' : 'red'}>{hw.recorder ? 'WEBM READY' : 'NO ENCODER'}</Chip>
+          <Chip tone={caps.av1 ? 'lime' : caps.vp9 ? 'amber' : 'red'}>
+            {caps.av1 ? 'AV1 READY' : caps.vp9 ? 'VP9 ONLY' : 'NO ENCODER'}
+          </Chip>
         </div>
 
         {!wide ? (
@@ -1994,58 +2003,73 @@ export default function DesktopStudioPage() {
         </div>
       </header>
 
-      {/* body */}
       <div className="relative z-10 flex min-h-0 flex-1">
-        {/* left rail */}
+        {/* left */}
         {showLeft ? (
           <aside className="rx-scroll flex w-full shrink-0 flex-col gap-3 overflow-y-auto border-r border-white/[.06] p-3 lg:w-[268px]">
-            <Panel title="Session" icon={<IcoKey size={13} />}>
+            <Panel title="Capability" icon={<IcoChip size={13} />}>
               <div className="space-y-2.5">
-                <div className="flex items-center gap-2.5">
-                  <div className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-gradient-to-br from-[#f97316]/25 to-[#c084fc]/25 text-[11px] font-bold text-[#fdba74]">
-                    {session.email.slice(0, 2).toUpperCase()}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-[#c9b3a3]">AV1 encoder</span>
+                    <span className="font-mono text-[10px]" style={{ color: caps.av1 ? '#a3e635' : '#fb7185' }}>
+                      {caps.av1 ? caps.av1 : 'absent'}
+                    </span>
                   </div>
-                  <div className="min-w-0">
-                    <p className="truncate text-[12px] font-medium">{session.email}</p>
-                    <p className="text-[10px] text-[#8d7566]">
-                      {session.demo ? 'Local demo · nothing uploaded' : 'Entitlement verified'}
-                    </p>
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-[#c9b3a3]">VP9 fallback</span>
+                    <span className="font-mono text-[10px]" style={{ color: caps.vp9 ? '#a3e635' : '#fb7185' }}>
+                      {caps.vp9 ? 'ready' : 'absent'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-[#c9b3a3]">VP8 / H.264</span>
+                    <span className="font-mono text-[10px] text-[#fb7185]">blocked</span>
                   </div>
                 </div>
-                <div className="grid grid-cols-2 gap-1.5 text-[10px]">
-                  <div className="rounded-lg border border-white/[.07] bg-white/[.02] px-2 py-1.5">
-                    <p className="text-[#8d7566]">Transport</p>
-                    <p className="font-mono text-[#a3e635]">on-device</p>
-                  </div>
-                  <div className="rounded-lg border border-white/[.07] bg-white/[.02] px-2 py-1.5">
-                    <p className="text-[#8d7566]">Uploads</p>
-                    <p className="font-mono text-[#67e8f9]">0 bytes</p>
-                  </div>
-                </div>
-              </div>
-            </Panel>
-
-            <Panel title="Hardware" icon={<IcoChip size={13} />}>
-              <div className="space-y-2.5">
+                <div className="h-px bg-white/[.07]" />
                 <p className="truncate font-mono text-[10.5px] text-[#c9b3a3]" title={hw.gpu}>{hw.gpu}</p>
                 <Meter value={(hw.cores / 16) * 100} accent="#f97316" label="cores" />
                 <Meter value={(hw.memory / 16) * 100} accent="#c084fc" label="memory" />
-                <Meter value={hw.webgpu ? 100 : 42} accent={hw.webgpu ? '#a3e635' : '#fbbf24'} label="accel" />
                 {isVideo ? (
-                  <Meter value={(renderFps / 60) * 100} accent={renderFps >= params.fps * 0.8 ? '#a3e635' : '#fbbf24'} label="render" />
+                  <Meter value={(renderFps / Math.max(1, params.fps)) * 100}
+                    accent={renderFps >= params.fps * 0.8 ? '#a3e635' : '#fbbf24'} label="render" />
                 ) : null}
                 <div className="flex flex-wrap gap-1.5 pt-0.5">
                   <Chip tone="neutral">{hw.cores} threads</Chip>
                   <Chip tone="neutral">{hw.memory} GB</Chip>
-                  {isVideo ? <Chip tone={renderFps >= params.fps * 0.8 ? 'lime' : 'orange'}>{renderFps} fps</Chip> : null}
+                  <Chip tone={hw.webgpu ? 'lime' : 'neutral'}>{hw.ep}</Chip>
+                  {isVideo ? <Chip tone={renderFps >= params.fps * 0.8 ? 'lime' : 'amber'}>{renderFps} fps</Chip> : null}
                 </div>
                 {isVideo && renderFps > 0 && renderFps < params.fps * 0.7 ? (
                   <p className="rounded-lg border border-[#fbbf24]/30 bg-[#fbbf24]/[.08] px-2 py-1.5 text-[10px] leading-snug text-[#fcd34d]">
-                    Rendering below target fps. Drop resolution to 480p or reduce denoise/sharpen for a clean capture.
+                    Rendering below target fps. Lower resolution or denoise for a clean capture — Studio does not cap you, but the recorder is realtime.
                   </p>
                 ) : null}
               </div>
             </Panel>
+
+            {webSc ? (
+              <Panel title="Web vs Studio" icon={<IcoGauge size={13} />}>
+                <div className="space-y-2">
+                  <p className="text-[10px] leading-snug text-[#6d5a4e]">
+                    The 10 scenarios govern the cloud pipeline. Studio shows them for reference and never applies them.
+                  </p>
+                  <div className="rounded-lg border border-white/[.07] bg-white/[.02] p-2.5">
+                    <p className="mb-1 font-mono text-[9.5px] uppercase tracking-wider text-[#8d7566]">Web scenario {webSc.id}</p>
+                    <p className="font-mono text-[10.5px] text-[#c9b3a3]">
+                      {webSc.codec.toUpperCase()} · crf {webSc.crf} · preset {webSc.preset} · {webSc.restore}
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-[#a3e635]/30 bg-[#a3e635]/[.07] p-2.5">
+                    <p className="mb-1 font-mono text-[9.5px] uppercase tracking-wider text-[#bef264]">Studio · unrestricted</p>
+                    <p className="font-mono text-[10.5px] text-[#f7ece4]">
+                      {params.codec.toUpperCase()} pref · {outDims.w}×{outDims.h} · {(bps / 1e6).toFixed(1)} Mb/s
+                    </p>
+                  </div>
+                </div>
+              </Panel>
+            ) : null}
 
             <Panel title="Model" icon={<IcoSpark size={13} />}
               right={<span className="font-mono text-[10px] text-[#6d5a4e]">1–3</span>}>
@@ -2070,23 +2094,61 @@ export default function DesktopStudioPage() {
                     </button>
                   );
                 })}
-                {isVideo ? (
-                  <p className="pt-1 text-[10px] leading-snug text-[#6d5a4e]">
-                    Transformer weights run per still. Video export uses the realtime DSP chain; use <strong className="text-[#c9b3a3]">Restore poster</strong> for a neural keyframe.
-                  </p>
-                ) : null}
               </div>
             </Panel>
 
-            <Panel title="Presets" icon={<IcoWave size={13} />}>
-              <div className="grid grid-cols-2 gap-1.5">
-                {PRESETS.map((p) => (
-                  <button key={p.id} type="button" title={p.hint}
-                    onClick={() => { patch(p.patch); sfx.tick(); toast(`Preset · ${p.name}`, 'info'); }}
-                    className="rounded-lg border border-white/[.07] bg-white/[.02] px-2 py-2 text-left text-[10.5px] font-medium text-[#c9b3a3] transition hover:border-[#c084fc]/40 hover:bg-[#c084fc]/[.08] hover:text-[#f7ece4]">
-                    {p.name}
-                  </button>
-                ))}
+            <Panel title="Presets" icon={<IcoWave size={13} />}
+              right={
+                <button type="button" onClick={() => { setSavingPreset((s) => !s); sfx.tick(); }}
+                  className="rounded p-1 text-[#8d7566] transition hover:text-[#a3e635]" aria-label="Save current chain as preset">
+                  <IcoSave size={13} />
+                </button>
+              }>
+              <div className="space-y-2.5">
+                {savingPreset ? (
+                  <div className="flex gap-1.5">
+                    <input value={presetName} onChange={(e) => setPresetName(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === 'Enter') savePreset(); }}
+                      placeholder="Name this chain…" maxLength={28}
+                      className="min-w-0 flex-1 rounded-lg border border-white/12 bg-[#120d0a] px-2.5 py-1.5 text-[11px] outline-none focus:border-[#a3e635]/50" />
+                    <button type="button" onClick={savePreset}
+                      className="shrink-0 rounded-lg bg-gradient-to-r from-[#a3e635] to-[#22d3ee] px-2.5 text-[11px] font-semibold text-black">
+                      Save
+                    </button>
+                  </div>
+                ) : null}
+                <div className="grid grid-cols-2 gap-1.5">
+                  {PRESETS.map((p) => (
+                    <button key={p.id} type="button" title={p.hint}
+                      onClick={() => { patch(p.patch); sfx.tick(); toast(`Preset · ${p.name}`, 'info'); }}
+                      className="rounded-lg border border-white/[.07] bg-white/[.02] px-2 py-2 text-left text-[10.5px] font-medium text-[#c9b3a3] transition hover:border-[#c084fc]/40 hover:bg-[#c084fc]/[.08] hover:text-[#f7ece4]">
+                      {p.name}
+                    </button>
+                  ))}
+                </div>
+                {userPresets.length ? (
+                  <>
+                    <div className="h-px bg-white/[.07]" />
+                    <p className="font-mono text-[9.5px] uppercase tracking-wider text-[#8d7566]">Yours</p>
+                    <div className="space-y-1.5">
+                      {userPresets.map((u) => (
+                        <div key={u.id} className="group flex items-center gap-1.5">
+                          <button type="button"
+                            onClick={() => { patch(u.patch); sfx.select(); toast(`Preset · ${u.name}`, 'info'); }}
+                            className="min-w-0 flex-1 truncate rounded-lg border border-[#a3e635]/25 bg-[#a3e635]/[.06] px-2 py-1.5 text-left text-[10.5px] font-medium text-[#bef264] transition hover:bg-[#a3e635]/12">
+                            {u.name}
+                          </button>
+                          <button type="button"
+                            onClick={() => { setUserPresets((all) => all.filter((x) => x.id !== u.id)); sfx.tick(); }}
+                            className="shrink-0 rounded p-1 text-[#6d5a4e] opacity-0 transition hover:text-[#fda4af] group-hover:opacity-100"
+                            aria-label={`Delete preset ${u.name}`}>
+                            <IcoTrash size={11} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                ) : null}
               </div>
             </Panel>
 
@@ -2117,7 +2179,7 @@ export default function DesktopStudioPage() {
                           <span className="truncate">{hItem.name}</span>
                         </p>
                         <p className="font-mono text-[9.5px] text-[#6d5a4e]">
-                          {hItem.w}×{hItem.h} · {formatBytes(hItem.outBytes)}
+                          {hItem.codec ? `${hItem.codec.toUpperCase()} · ` : ''}{hItem.w}×{hItem.h} · {formatBytes(hItem.outBytes)}
                         </p>
                       </button>
                       <button type="button" onClick={() => { setHistory((all) => all.filter((x) => x.id !== hItem.id)); sfx.tick(); }}
@@ -2134,7 +2196,6 @@ export default function DesktopStudioPage() {
         {/* stage */}
         {showStage ? (
           <main className="flex min-w-0 flex-1 flex-col">
-            {/* toolbar */}
             <div className="rx-scroll flex h-11 shrink-0 items-center gap-1.5 overflow-x-auto border-b border-white/[.06] bg-[#1a120d]/60 px-3">
               <button type="button" onClick={() => inputRef.current?.click()}
                 className="flex shrink-0 items-center gap-1.5 rounded-lg border border-white/10 bg-white/[.04] px-2.5 py-1.5 text-[11px] text-[#c9b3a3] transition hover:border-[#f97316]/40 hover:text-[#fdba74]">
@@ -2161,7 +2222,6 @@ export default function DesktopStudioPage() {
                 <button type="button" aria-label="Fit to view" onClick={() => { setView((v) => ({ ...v, zoom: 1, panX: 0, panY: 0 })); sfx.tick(); }}
                   className="rounded-lg border border-white/10 bg-white/[.03] p-1.5 text-[#8d7566] transition hover:text-[#c9b3a3]"><IcoFit size={13} /></button>
               </div>
-
               <div className="ml-auto flex shrink-0 items-center gap-1.5 pl-2">
                 {isVideo ? (
                   <button type="button" onClick={() => void restorePoster()} disabled={busy}
@@ -2175,9 +2235,9 @@ export default function DesktopStudioPage() {
                     <IcoClose size={12} /> Cancel
                   </button>
                 ) : (
-                  <button type="button" onClick={runProcess} disabled={!source}
+                  <button type="button" onClick={runProcess} disabled={!source || (isVideo && !encoderReady)}
                     className="flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-[#f97316] to-[#e879f9] px-3.5 py-1.5 text-[11.5px] font-semibold text-black transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-35">
-                    <IcoPlay size={12} /> {isVideo ? 'Export video' : 'Restore'}
+                    <IcoPlay size={12} /> {isVideo ? `Export ${params.codec.toUpperCase()}` : 'Restore'}
                   </button>
                 )}
                 <button type="button" onClick={exportResult} disabled={!job.url}
@@ -2187,9 +2247,7 @@ export default function DesktopStudioPage() {
               </div>
             </div>
 
-            {/* canvas stage */}
-            <div
-              ref={stageRef}
+            <div ref={stageRef}
               onPointerMove={onStageMove} onPointerUp={onStageUp} onPointerLeave={onStageUp}
               onPointerDown={onStageDown} onWheel={onWheel}
               onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
@@ -2215,9 +2273,9 @@ export default function DesktopStudioPage() {
                     </div>
                     <h2 className="text-[19px] font-semibold tracking-tight">Drop a clip or a frame</h2>
                     <p className="mx-auto mt-2 max-w-md text-[12.5px] leading-relaxed text-[#8d7566]">
-                      MP4, WebM or MOV — plus PNG, JPEG, WebP and AVIF stills.
-                      Decode, trim, grade and re-encode happen on this device. Export is
-                      WebM with VP9 video and Opus audio, never H.264.
+                      Up to 2 GB. Keep source resolution to 4K, push 60 Mb/s, run 4× speed.
+                      Export is <strong className="text-[#c9b3a3]">AV1 first, VP9 fallback</strong> with
+                      Opus audio — never VP8, never H.264. Nothing leaves this machine.
                     </p>
                     <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
                       <button type="button" onClick={() => inputRef.current?.click()}
@@ -2268,7 +2326,7 @@ export default function DesktopStudioPage() {
                     </span>
                     <span className="pointer-events-none absolute right-2 top-2 rounded-md bg-black/60 px-2 py-0.5 font-mono text-[9.5px] tracking-wider text-[#bef264] backdrop-blur">
                       {isVideo
-                        ? `${outDims.w}×${outDims.h} · ${params.codec.toUpperCase()} ${params.bitrate}Mb`
+                        ? `${outDims.w}×${outDims.h} · ${params.codec.toUpperCase()} ${(bps / 1e6).toFixed(1)}Mb`
                         : `${params.engine === 'neural' ? activeModel.name.toUpperCase() : 'LOCAL DSP'} · ${params.scale}×`}
                     </span>
 
@@ -2280,7 +2338,7 @@ export default function DesktopStudioPage() {
                             <span className="uppercase tracking-widest text-[#fdba74]">{job.stage}</span>
                             <span className="text-[#c9b3a3]">
                               {Math.round(job.progress)}% · {formatClock(job.elapsed)}
-                              {job.kind === 'video' ? ` · ${job.frames}f` : ''}
+                              {job.kind === 'video' ? ` · ${job.frames}f · ${job.codecUsed?.toUpperCase()}` : ''}
                             </span>
                           </div>
                           <div className="h-1 overflow-hidden rounded-full bg-white/10">
@@ -2303,10 +2361,9 @@ export default function DesktopStudioPage() {
               ) : null}
             </div>
 
-            {/* timeline / pipeline strip */}
             {isVideo ? (
               <div className="shrink-0 border-t border-white/[.06] bg-[#1a120d]/70 px-3 py-2.5">
-                <div className="mb-2 flex items-center gap-1.5">
+                <div className="mb-2 flex flex-wrap items-center gap-1.5">
                   <button type="button" onClick={() => stepFrame(-1)} aria-label="Previous frame"
                     className="rounded-lg border border-white/10 bg-white/[.03] p-1.5 text-[#c9b3a3] transition hover:border-[#22d3ee]/40 hover:text-[#67e8f9]">
                     <IcoStepBack size={13} />
@@ -2319,10 +2376,8 @@ export default function DesktopStudioPage() {
                     className="rounded-lg border border-white/10 bg-white/[.03] p-1.5 text-[#c9b3a3] transition hover:border-[#22d3ee]/40 hover:text-[#67e8f9]">
                     <IcoStepFwd size={13} />
                   </button>
-
                   <span className="ml-2 font-mono text-[11px] tabular-nums text-[#f7ece4]">{formatTime(time)}</span>
                   <span className="font-mono text-[10px] text-[#6d5a4e]">/ {formatTime(duration)}</span>
-
                   <div className="ml-auto flex items-center gap-1.5">
                     <button type="button" onClick={() => { setTrimIn(clamp(time, 0, trimOut - 0.1)); sfx.tick(); }}
                       className="flex items-center gap-1 rounded-lg border border-[#a3e635]/35 bg-[#a3e635]/[.08] px-2 py-1 text-[10px] font-medium text-[#bef264] transition hover:bg-[#a3e635]/16">
@@ -2337,41 +2392,33 @@ export default function DesktopStudioPage() {
                       <IcoScissors size={11} /> Full
                     </button>
                     <span className="ml-1 rounded-md border border-[#c084fc]/30 bg-[#c084fc]/[.08] px-2 py-1 font-mono text-[10px] text-[#d8b4fe]">
-                      {(trimOut - trimIn).toFixed(2)}s
+                      {span.toFixed(2)}s → {(span / params.speed).toFixed(2)}s
                     </span>
                   </div>
                 </div>
-
                 <div ref={timelineRef}
                   onPointerDown={onTimelineDown} onPointerMove={onTimelineMove}
                   onPointerUp={onTimelineUp} onPointerLeave={onTimelineUp}
                   className="rx-timeline relative h-11 cursor-pointer touch-none select-none overflow-hidden rounded-lg border border-white/[.08] bg-[#0f0b09]">
                   <div className="pointer-events-none absolute inset-0 flex">
-                    {Array.from({ length: 40 }).map((_, i) => (
-                      <span key={i} className="h-full flex-1 border-r border-white/[.04]" />
-                    ))}
+                    {Array.from({ length: 40 }).map((_, i) => (<span key={i} className="h-full flex-1 border-r border-white/[.04]" />))}
                   </div>
                   <div className="pointer-events-none absolute inset-y-0 bg-[#f97316]/[.10]"
                     style={{ left: `${pctOf(trimIn)}%`, width: `${pctOf(trimOut) - pctOf(trimIn)}%` }} />
                   <div className="pointer-events-none absolute inset-y-0 left-0 bg-black/55" style={{ width: `${pctOf(trimIn)}%` }} />
                   <div className="pointer-events-none absolute inset-y-0 right-0 bg-black/55" style={{ width: `${100 - pctOf(trimOut)}%` }} />
-
                   <div onPointerDown={(e) => { e.stopPropagation(); scrubDrag.current = 'in'; (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); }}
-                    className="absolute inset-y-0 z-20 -ml-1.5 w-3 cursor-ew-resize"
-                    style={{ left: `${pctOf(trimIn)}%` }}>
+                    className="absolute inset-y-0 z-20 -ml-1.5 w-3 cursor-ew-resize" style={{ left: `${pctOf(trimIn)}%` }}>
                     <div className="mx-auto h-full w-[3px] rounded bg-[#a3e635]" />
                   </div>
                   <div onPointerDown={(e) => { e.stopPropagation(); scrubDrag.current = 'out'; (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); }}
-                    className="absolute inset-y-0 z-20 -ml-1.5 w-3 cursor-ew-resize"
-                    style={{ left: `${pctOf(trimOut)}%` }}>
+                    className="absolute inset-y-0 z-20 -ml-1.5 w-3 cursor-ew-resize" style={{ left: `${pctOf(trimOut)}%` }}>
                     <div className="mx-auto h-full w-[3px] rounded bg-[#fb7185]" />
                   </div>
-
                   <div className="pointer-events-none absolute inset-y-0 z-10 -ml-px w-[2px] bg-gradient-to-b from-[#22d3ee] to-[#c084fc]"
                     style={{ left: `${pctOf(time)}%` }}>
                     <span className="absolute -top-0.5 left-1/2 h-2 w-2 -translate-x-1/2 rotate-45 bg-[#22d3ee]" />
                   </div>
-
                   {busy && job.kind === 'video' ? (
                     <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1 bg-white/10">
                       <div className="h-full bg-gradient-to-r from-[#f97316] to-[#e879f9]" style={{ width: `${job.progress}%` }} />
@@ -2410,49 +2457,99 @@ export default function DesktopStudioPage() {
           </main>
         ) : null}
 
-        {/* right rail */}
+        {/* right */}
         {showRight ? (
           <aside className="rx-scroll flex w-full shrink-0 flex-col gap-3 overflow-y-auto border-l border-white/[.06] p-3 lg:w-[320px]">
             {isVideo ? (
               <Panel title="Video output" icon={<IcoFilm size={13} />}
-                right={<Chip tone={hw.recorder ? 'lime' : 'red'}>{params.codec.toUpperCase()}</Chip>}>
+                right={<Chip tone={caps.av1 ? 'lime' : 'amber'}>{params.codec.toUpperCase()} PREF</Chip>}>
                 <div className="space-y-3">
-                  <Segmented label="Codec" value={params.codec} accent="#a3e635"
-                    options={[{ v: 'vp9' as VideoCodec, l: 'VP9' }, { v: 'vp8' as VideoCodec, l: 'VP8' }]}
+                  <Segmented label="Codec preference" value={params.codec} accent="#a3e635"
+                    options={[{ v: 'av1' as VideoCodec, l: 'AV1 first' }, { v: 'vp9' as VideoCodec, l: 'VP9 first' }]}
                     onChange={(v) => { patch({ codec: v }); sfx.tick(); }} />
+                  <p className="text-[10px] leading-snug text-[#6d5a4e]">
+                    Fallback chain is {params.codec === 'av1' ? 'AV1 → VP9' : 'VP9 → AV1'}. VP8 and the
+                    bare WebM default are removed, so nothing can silently select them.
+                  </p>
+
                   <Segmented label="Resolution" value={params.resolution} accent="#22d3ee"
-                    options={[{ v: 480 as Resolution, l: '480' }, { v: 720 as Resolution, l: '720' }, { v: 1080 as Resolution, l: '1080' }, { v: 'source' as Resolution, l: 'SRC' }]}
+                    options={[
+                      { v: 480 as Resolution, l: '480' }, { v: 720 as Resolution, l: '720' },
+                      { v: 1080 as Resolution, l: '1080' }, { v: 1440 as Resolution, l: '1440' },
+                      { v: 2160 as Resolution, l: '2160' }, { v: 'source' as Resolution, l: 'SRC' },
+                    ]}
                     onChange={(v) => { patch({ resolution: v }); sfx.tick(); }} />
+
+                  <Slider label="Safety cap" value={params.maxSide} min={720} max={4096} step={64} unit="px"
+                    accent="#8d7566" onChange={(v) => patch({ maxSide: v })} onCommit={() => sfx.tick()}
+                    hint="Hard ceiling on the longest output side — raise it for 4K masters." />
+
                   <Segmented label="Frame rate" value={params.fps} accent="#c084fc"
-                    options={[{ v: 12 as const, l: '12' }, { v: 24 as const, l: '24' }, { v: 30 as const, l: '30' }, { v: 60 as const, l: '60' }]}
+                    options={[{ v: 12 as const, l: '12' }, { v: 24 as const, l: '24' }, { v: 30 as const, l: '30' }, { v: 48 as const, l: '48' }, { v: 60 as const, l: '60' }]}
                     onChange={(v) => { patch({ fps: v }); sfx.tick(); }} />
+
                   <Segmented label="Speed" value={params.speed} accent="#e879f9"
-                    options={[{ v: 0.5 as const, l: '.5×' }, { v: 1 as const, l: '1×' }, { v: 1.5 as const, l: '1.5×' }, { v: 2 as const, l: '2×' }]}
+                    options={[{ v: 0.25 as const, l: '.25×' }, { v: 0.5 as const, l: '.5×' }, { v: 1 as const, l: '1×' }, { v: 1.5 as const, l: '1.5×' }, { v: 2 as const, l: '2×' }, { v: 4 as const, l: '4×' }]}
                     onChange={(v) => { patch({ speed: v }); sfx.tick(); }} />
-                  <Slider label="Bitrate" value={params.bitrate} min={0.5} max={20} step={0.5} unit=" Mb"
-                    accent="#f97316" onChange={(v) => patch({ bitrate: v })} onCommit={() => sfx.tick()}
-                    hint={`Target ≈ ${formatBytes((params.bitrate * 1_000_000 / 8) * Math.max(0, trimOut - trimIn) / params.speed)} for the trim range`} />
+
+                  <Segmented label="Rate control" value={params.rateMode} accent="#f97316"
+                    options={[{ v: 'bitrate' as RateMode, l: 'Bitrate' }, { v: 'target' as RateMode, l: 'Target size' }]}
+                    onChange={(v) => { patch({ rateMode: v }); sfx.tick(); }} />
+
+                  {params.rateMode === 'bitrate' ? (
+                    <Slider label="Bitrate" value={params.bitrate} min={0.5} max={60} step={0.5} unit=" Mb"
+                      accent="#f97316" onChange={(v) => patch({ bitrate: v })} onCommit={() => sfx.tick()}
+                      hint={`≈ ${formatBytes(estBytes)} for ${span.toFixed(2)}s at ${params.speed}×`} />
+                  ) : (
+                    <Slider label="Target size" value={params.targetMB} min={1} max={2000} step={1} unit=" MB"
+                      accent="#a3e635" onChange={(v) => patch({ targetMB: v })} onCommit={() => sfx.tick()}
+                      hint={`Derives ${(bps / 1e6).toFixed(2)} Mb/s from the trim span and speed.`} />
+                  )}
+
                   <div className="flex flex-wrap gap-1.5">
                     <Toggle label="Audio (Opus)" on={params.audio} icon={<IcoSound size={12} />}
                       onClick={() => { patch({ audio: !params.audio }); sfx.tick(); }} />
                     <Toggle label="Monitor" on={params.monitor} icon={<IcoWave size={12} />}
                       onClick={() => { ensureAudioGraph(); patch({ monitor: !params.monitor }); sfx.tick(); }} />
+                    <Toggle label="Size warning" on={params.optimize} icon={<IcoBolt size={12} />}
+                      onClick={() => { patch({ optimize: !params.optimize }); sfx.tick(); }} />
                   </div>
-                  <Toggle label="Warn if larger than source" on={params.optimize} icon={<IcoBolt size={12} />}
-                    onClick={() => { patch({ optimize: !params.optimize }); sfx.tick(); }} />
+
+                  <div className="h-px bg-white/[.07]" />
+
+                  <Toggle label="Neural per frame (experimental)" on={params.neuralVideo} icon={<IcoSpark size={12} />}
+                    onClick={() => {
+                      patch({ neuralVideo: !params.neuralVideo, engine: !params.neuralVideo ? 'neural' : 'dsp' });
+                      sfx.select();
+                    }} />
+                  {params.neuralVideo ? (
+                    <p className="rounded-lg border border-[#fbbf24]/30 bg-[#fbbf24]/[.08] px-2.5 py-2 text-[10px] leading-snug text-[#fcd34d]">
+                      Runs {activeModel.name} on frames as fast as the device allows. Capture is realtime,
+                      so frames the model cannot finish in time are skipped. Watch the render meter; BHI is
+                      the only model likely to keep up.
+                    </p>
+                  ) : null}
+
                   <div className="rounded-lg border border-white/[.07] bg-white/[.02] p-2.5">
                     <div className="flex justify-between text-[10.5px]">
                       <span className="text-[#8d7566]">Output</span>
-                      <span className="font-mono text-[#c9b3a3]">{outDims.w}×{outDims.h}</span>
+                      <span className="font-mono text-[#c9b3a3]">{outDims.w}×{outDims.h} @ {params.fps}</span>
                     </div>
                     <div className="flex justify-between text-[10.5px]">
                       <span className="text-[#8d7566]">Container</span>
-                      <span className="font-mono text-[#bef264]">WebM · {params.codec.toUpperCase()}{params.audio ? ' + Opus' : ''}</span>
+                      <span className="font-mono text-[#bef264]">
+                        WebM · {params.codec.toUpperCase()}→{params.codec === 'av1' ? 'VP9' : 'AV1'}{params.audio ? ' + Opus' : ''}
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-[10.5px]">
+                      <span className="text-[#8d7566]">Est. size</span>
+                      <span className="font-mono text-[#fdba74]">{formatBytes(estBytes)}</span>
                     </div>
                   </div>
-                  {!hw.recorder ? (
+
+                  {!encoderReady ? (
                     <p className="rounded-lg border border-[#fb7185]/35 bg-[#fb7185]/10 px-2.5 py-2 text-[10.5px] leading-snug text-[#fda4af]">
-                      No WebM encoder in this browser. Open Studio in Chrome, Edge or Firefox to export video.
+                      No AV1 or VP9 encoder here. Studio refuses VP8 and H.264 rather than falling back to them — open in Chrome, Edge or Firefox.
                     </p>
                   ) : null}
                 </div>
@@ -2476,14 +2573,11 @@ export default function DesktopStudioPage() {
                       </button>
                     ))}
                   </div>
-                  <p className="text-[10px] leading-snug text-[#6d5a4e]">
-                    {params.engine === 'neural'
-                      ? `Runs ${activeModel.name} through ONNX Runtime Web, then shapes the result with the chain below.`
-                      : 'Pure canvas convolution chain — deterministic, instant, no model download.'}
-                  </p>
                   <Segmented label="Upscale factor" value={params.scale}
                     options={[{ v: 1 as const, l: '1×' }, { v: 2 as const, l: '2×' }, { v: 4 as const, l: '4×' }]}
                     onChange={(v) => { patch({ scale: v }); sfx.tick(); }} />
+                  <Slider label="Safety cap" value={params.maxSide} min={1024} max={8192} step={128} unit="px"
+                    accent="#8d7566" onChange={(v) => patch({ maxSide: v })} onCommit={() => sfx.tick()} />
                 </div>
               </Panel>
             )}
@@ -2523,10 +2617,6 @@ export default function DesktopStudioPage() {
                     onChange={(v) => patch({ quality: v })} onCommit={() => sfx.tick()} />
                   <Toggle label="Size-gate to source" on={params.optimize}
                     onClick={() => { patch({ optimize: !params.optimize }); sfx.tick(); }} icon={<IcoBolt size={12} />} />
-                  <p className="text-[10px] leading-snug text-[#6d5a4e]">
-                    Steps quality down until the export fits under the source size — the same
-                    compress-first rule the backend worker enforces.
-                  </p>
                 </div>
               </Panel>
             ) : null}
@@ -2580,9 +2670,11 @@ export default function DesktopStudioPage() {
                       </span>
                     </div>
                     <div className="flex justify-between text-[10.5px]">
-                      <span className="text-[#8d7566]">Codec</span>
+                      <span className="text-[#8d7566]">Codec used</span>
                       <span className="font-mono text-[#d8b4fe]">
-                        {job.kind === 'video' ? (job.mime || 'video/webm').replace('video/webm;codecs=', '') : job.engineUsed === 'neural' ? activeModel.name : 'local dsp'}
+                        {job.kind === 'video'
+                          ? (job.mime || '').replace('video/webm;codecs=', '')
+                          : job.engineUsed === 'neural' ? activeModel.name : 'local dsp'}
                       </span>
                     </div>
                   </div>
@@ -2598,13 +2690,13 @@ export default function DesktopStudioPage() {
                     <div className="h-full rounded-full bg-gradient-to-r from-[#f97316] to-[#e879f9] transition-[width] duration-300" style={{ width: `${job.progress}%` }} />
                   </div>
                   <p className="font-mono text-[10px] text-[#6d5a4e]">
-                    {formatClock(job.elapsed)} elapsed{job.kind === 'video' ? ` · ${job.frames} frames` : ''} · esc to cancel
+                    {formatClock(job.elapsed)} elapsed{job.kind === 'video' ? ` · ${job.frames} frames · ${job.codecUsed?.toUpperCase()}` : ''} · esc to cancel
                   </p>
                 </div>
               ) : (
                 <p className="text-[10.5px] leading-snug text-[#6d5a4e]">
                   {isVideo
-                    ? 'Set the trim range, pick codec and bitrate, then Export video. Capture runs in real time with audio.'
+                    ? 'Set the trim, pick codec and rate, then Export. AV1 is attempted first; VP9 is the only fallback.'
                     : 'Load a frame and press Restore. The report shows pixel gain, runtime and size delta.'}
                 </p>
               )}
@@ -2613,7 +2705,6 @@ export default function DesktopStudioPage() {
         ) : null}
       </div>
 
-      {/* status bar */}
       <footer className="relative z-20 flex h-7 shrink-0 items-center gap-2.5 border-t border-white/[.08] bg-[#160f0b]/85 px-3 font-mono text-[10px] text-[#6d5a4e]">
         <span className={`flex items-center gap-1.5 ${busy ? 'text-[#fdba74]' : 'text-[#a3e635]'}`}>
           <span className={`h-1.5 w-1.5 rounded-full ${busy ? 'animate-pulse bg-[#f97316]' : 'bg-[#a3e635]'}`} />
@@ -2632,13 +2723,12 @@ export default function DesktopStudioPage() {
           <span className="h-3 w-px bg-white/10" />
           <span>{hw.ep}</span>
           <span className="h-3 w-px bg-white/10" />
-          <span>{isVideo ? `${params.bitrate} Mb/s` : `${params.format.toUpperCase()} q${params.quality}`}</span>
+          <span>{isVideo ? `${(bps / 1e6).toFixed(1)} Mb/s` : `${params.format.toUpperCase()} q${params.quality}`}</span>
         </span>
         <span className="h-3 w-px bg-white/10" />
         <span className="text-[#c9b3a3]">{clock}</span>
       </footer>
 
-      {/* toasts */}
       <div className="pointer-events-none absolute bottom-11 left-1/2 z-40 flex -translate-x-1/2 flex-col items-center gap-1.5">
         {toasts.map((t) => (
           <div key={t.id} className={`rx-toast pointer-events-auto rounded-xl border px-3.5 py-2 text-[11.5px] backdrop-blur-xl ${
@@ -2650,7 +2740,6 @@ export default function DesktopStudioPage() {
         ))}
       </div>
 
-      {/* help */}
       {helpOpen ? (
         <div className="absolute inset-0 z-50 grid place-items-center bg-black/65 p-6 backdrop-blur-sm" onClick={() => setHelpOpen(false)}>
           <div className="rx-scroll max-h-full w-full max-w-md overflow-y-auto rounded-2xl border border-white/12 bg-[#1a120d] p-5" onClick={(e) => e.stopPropagation()}>
@@ -2680,6 +2769,12 @@ export default function DesktopStudioPage() {
                 </div>
               ))}
             </div>
+            <div className="mt-4 rounded-lg border border-[#a3e635]/25 bg-[#a3e635]/[.06] p-3">
+              <p className="text-[11px] leading-snug text-[#bef264]">
+                Studio applies no web-tier limits. The 10 scenarios are shown for reference only —
+                codec, resolution, bitrate, speed and neural depth are entirely yours.
+              </p>
+            </div>
           </div>
         </div>
       ) : null}
@@ -2690,7 +2785,7 @@ export default function DesktopStudioPage() {
   );
 }
 
-/* ── scoped styles ───────────────────────────────────────────────────────── */
+/* ── styles ──────────────────────────────────────────────────────────────── */
 
 function StyleBlock() {
   return (
@@ -2698,11 +2793,9 @@ function StyleBlock() {
       .rx-root, .rx-root * { box-sizing: border-box; }
       .rx-root {
         font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-        -webkit-font-smoothing: antialiased;
-        overscroll-behavior: none;
+        -webkit-font-smoothing: antialiased; overscroll-behavior: none;
       }
       .rx-root :focus-visible { outline: 2px solid #f97316; outline-offset: 2px; border-radius: 6px; }
-
       .rx-scroll { scrollbar-width: thin; scrollbar-color: #6b4a33 #1a120d; }
       .rx-scroll::-webkit-scrollbar { width: 9px; height: 9px; }
       .rx-scroll::-webkit-scrollbar-track { background: #150f0b; border-radius: 8px; }

@@ -1,0 +1,2162 @@
+<!doctype html>
+<html lang="en" data-theme="espresso" data-motion="on" data-contrast="normal">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#120d0a">
+<title>ReaganXS Studio — Field Manual</title>
+<style>
+/* ═══════════════════════════════════════════════════════════════════════
+   ReaganXS Field Manual · self-contained · offline · printable
+   ═══════════════════════════════════════════════════════════════════════ */
+
+:root{
+  --fs:1; --measure:74ch; --lh:1.72; --density:1;
+
+  --scrim:#0b0807; --bg:#120d0a; --surface:#1a120d; --overlay:#241a13;
+  --line:rgba(255,225,200,.09); --line-2:rgba(255,225,200,.16);
+
+  --ink:#f7ece4; --ink-2:#c9b3a3; --ink-3:#8d7566; --ink-4:#6d5a4e;
+
+  --ember:#f97316; --ember-2:#fb923c; --ember-3:#fdba74;
+  --magenta:#e879f9; --violet:#c084fc; --cyan:#22d3ee; --lime:#a3e635;
+
+  --ok:#a3e635; --warn:#fbbf24; --bad:#fb7185; --info:#22d3ee;
+
+  --grad-hero:linear-gradient(104deg,#f97316 0%,#fb923c 26%,#e879f9 58%,#c084fc 78%,#22d3ee 100%);
+  --grad-warm:linear-gradient(135deg,#f97316,#e879f9);
+  --grad-cool:linear-gradient(135deg,#22d3ee,#c084fc);
+  --grad-live:linear-gradient(135deg,#a3e635,#22d3ee);
+
+  --shadow:0 18px 50px -18px rgba(0,0,0,.85);
+  --r-s:9px; --r-m:14px; --r-l:20px; --r-xl:28px;
+
+  --top:58px; --toc:264px; --deck:300px;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,"Liberation Mono",monospace;
+  --sans:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+}
+
+[data-theme="midnight"]{
+  --scrim:#05070c; --bg:#0a0f16; --surface:#111823; --overlay:#18222f;
+  --line:rgba(190,225,255,.10); --line-2:rgba(190,225,255,.18);
+  --ink:#eaf4ff; --ink-2:#a8c0d6; --ink-3:#6f8aa3; --ink-4:#526b81;
+  --ember:#ff8a3d; --ember-2:#ffa76b; --ember-3:#ffc59b;
+  --magenta:#f472d0; --violet:#a78bfa; --cyan:#38bdf8; --lime:#84cc16;
+  --grad-hero:linear-gradient(104deg,#ff8a3d 0%,#f472d0 34%,#a78bfa 64%,#38bdf8 100%);
+  --grad-warm:linear-gradient(135deg,#ff8a3d,#f472d0);
+  --grad-cool:linear-gradient(135deg,#38bdf8,#a78bfa);
+}
+
+[data-theme="paper"]{
+  --scrim:#e8ddd0; --bg:#f6efe6; --surface:#fffbf6; --overlay:#f2e7da;
+  --line:rgba(60,35,15,.12); --line-2:rgba(60,35,15,.22);
+  --ink:#231609; --ink-2:#5d452f; --ink-3:#8a6d51; --ink-4:#a68a6d;
+  --ember:#c2410c; --ember-2:#ea580c; --ember-3:#9a3412;
+  --magenta:#a21caf; --violet:#7c3aed; --cyan:#0e7490; --lime:#4d7c0f;
+  --ok:#4d7c0f; --warn:#b45309; --bad:#be123c; --info:#0e7490;
+  --grad-hero:linear-gradient(104deg,#c2410c 0%,#a21caf 40%,#7c3aed 68%,#0e7490 100%);
+  --grad-warm:linear-gradient(135deg,#c2410c,#a21caf);
+  --grad-cool:linear-gradient(135deg,#0e7490,#7c3aed);
+  --shadow:0 16px 40px -20px rgba(80,45,15,.4);
+}
+
+[data-contrast="high"]{
+  --ink:#fff; --ink-2:#e6d8cc; --ink-3:#c2ab99; --line:rgba(255,235,215,.24); --line-2:rgba(255,235,215,.4);
+}
+[data-theme="paper"][data-contrast="high"]{
+  --ink:#150c04; --ink-2:#3a2716; --ink-3:#5d452f; --line:rgba(40,22,8,.3); --line-2:rgba(40,22,8,.5);
+}
+
+*,*::before,*::after{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:calc(var(--top) + 20px);-webkit-text-size-adjust:100%}
+[data-motion="off"] html,html:has([data-motion="off"]){scroll-behavior:auto}
+body{
+  margin:0;background:var(--bg);color:var(--ink);
+  font-family:var(--sans);font-size:calc(15px * var(--fs));line-height:var(--lh);
+  -webkit-font-smoothing:antialiased;overflow-x:hidden;
+}
+::selection{background:color-mix(in srgb,var(--ember) 40%,transparent);color:var(--ink)}
+
+/* ── scrollbars, in the artifact's own language ── */
+*{scrollbar-width:thin;scrollbar-color:var(--ember) var(--surface)}
+*::-webkit-scrollbar{width:11px;height:11px}
+*::-webkit-scrollbar-track{background:var(--surface);border-radius:9px}
+*::-webkit-scrollbar-thumb{
+  background:linear-gradient(180deg,var(--ember),var(--violet));
+  border-radius:9px;border:3px solid var(--surface);
+}
+*::-webkit-scrollbar-thumb:hover{background:linear-gradient(180deg,var(--ember-2),var(--magenta))}
+*::-webkit-scrollbar-corner{background:var(--surface)}
+
+/* ── ambient field ── */
+#ambient{position:fixed;inset:0;z-index:0;pointer-events:none;opacity:.62}
+.veil{
+  position:fixed;inset:0;z-index:0;pointer-events:none;
+  background:
+    radial-gradient(1100px 640px at 8% -12%,color-mix(in srgb,var(--ember) 22%,transparent),transparent 62%),
+    radial-gradient(900px 560px at 96% 6%,color-mix(in srgb,var(--violet) 20%,transparent),transparent 60%),
+    radial-gradient(780px 620px at 52% 116%,color-mix(in srgb,var(--cyan) 14%,transparent),transparent 62%);
+}
+.grain{
+  position:fixed;inset:0;z-index:1;pointer-events:none;opacity:.05;mix-blend-mode:overlay;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='200'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.82' numOctaves='3'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+/* ── top bar ── */
+.topbar{
+  position:fixed;top:0;left:0;right:0;height:var(--top);z-index:60;
+  display:flex;align-items:center;gap:12px;padding:0 14px;
+  background:color-mix(in srgb,var(--surface) 88%,transparent);
+  border-bottom:1px solid var(--line);backdrop-filter:blur(20px) saturate(1.4);
+}
+.brand{display:flex;align-items:center;gap:9px;flex-shrink:0;text-decoration:none;color:inherit}
+.mark{
+  width:28px;height:28px;border-radius:8px;display:grid;place-items:center;flex-shrink:0;
+  background:var(--grad-warm);color:#150c04;box-shadow:0 0 18px -4px var(--ember);
+}
+.brand b{font-size:14px;font-weight:650;letter-spacing:-.01em;white-space:nowrap}
+.brand b i{font-style:normal;color:var(--violet)}
+.brand span{font-size:11px;color:var(--ink-3);white-space:nowrap}
+
+.searchwrap{position:relative;flex:1;max-width:420px;min-width:0}
+.searchwrap svg{position:absolute;left:11px;top:50%;transform:translateY(-50%);color:var(--ink-3);pointer-events:none}
+#q{
+  width:100%;height:34px;padding:0 68px 0 34px;border-radius:10px;
+  background:var(--bg);border:1px solid var(--line);color:var(--ink);
+  font:inherit;font-size:13px;outline:none;transition:border-color .18s,box-shadow .18s;
+}
+#q::placeholder{color:var(--ink-4)}
+#q:focus{border-color:color-mix(in srgb,var(--ember) 60%,transparent);box-shadow:0 0 0 3px color-mix(in srgb,var(--ember) 18%,transparent)}
+.qcount{
+  position:absolute;right:9px;top:50%;transform:translateY(-50%);
+  font:600 10px/1 var(--mono);color:var(--ink-3);pointer-events:none;
+  padding:4px 6px;border-radius:6px;background:var(--overlay);
+}
+.qcount[data-hit="0"]{color:var(--bad)}
+
+.tools{display:flex;align-items:center;gap:6px;margin-left:auto;flex-shrink:0}
+.iconbtn{
+  width:32px;height:32px;border-radius:9px;display:grid;place-items:center;flex-shrink:0;
+  background:var(--overlay);border:1px solid var(--line);color:var(--ink-3);
+  cursor:pointer;transition:.16s;
+}
+.iconbtn:hover{color:var(--ink);border-color:var(--line-2);transform:translateY(-1px)}
+.iconbtn:active{transform:translateY(0)}
+.iconbtn[data-on="1"]{color:var(--cyan);border-color:color-mix(in srgb,var(--cyan) 45%,transparent);background:color-mix(in srgb,var(--cyan) 12%,transparent)}
+.iconbtn.wide{width:auto;padding:0 11px;gap:6px;font-size:11.5px;font-weight:600}
+
+.ring{width:32px;height:32px;flex-shrink:0;position:relative}
+.ring svg{transform:rotate(-90deg)}
+.ring circle{fill:none;stroke-width:3.4}
+.ring .bg{stroke:var(--line-2)}
+.ring .fg{stroke:url(#ringgrad);stroke-linecap:round;transition:stroke-dashoffset .5s cubic-bezier(.2,.8,.3,1)}
+.ring b{position:absolute;inset:0;display:grid;place-items:center;font:600 9px/1 var(--mono);color:var(--ink-2)}
+
+.drawerbtn{display:none}
+
+/* ── shell ── */
+.shell{
+  position:relative;z-index:2;display:grid;
+  grid-template-columns:var(--toc) minmax(0,1fr) var(--deck);
+  gap:0;max-width:1680px;margin:0 auto;padding-top:var(--top);
+}
+
+/* ── TOC ── */
+.toc{
+  position:sticky;top:var(--top);height:calc(100vh - var(--top));
+  overflow-y:auto;padding:20px 12px 40px 18px;border-right:1px solid var(--line);
+}
+.toctitle{
+  font:600 10px/1 var(--mono);letter-spacing:.18em;text-transform:uppercase;
+  color:var(--ink-4);margin:0 0 12px 8px;
+}
+.toc a{
+  display:flex;align-items:center;gap:9px;padding:7px 9px;border-radius:9px;
+  text-decoration:none;color:var(--ink-3);font-size:12.5px;line-height:1.35;
+  border:1px solid transparent;transition:.15s;position:relative;
+}
+.toc a:hover{color:var(--ink);background:var(--overlay)}
+.toc a .num{
+  font:600 9.5px/1 var(--mono);width:20px;height:20px;border-radius:6px;flex-shrink:0;
+  display:grid;place-items:center;background:var(--overlay);color:var(--ink-4);transition:.15s;
+}
+.toc a[data-active="1"]{
+  color:var(--ink);background:color-mix(in srgb,var(--ember) 11%,transparent);
+  border-color:color-mix(in srgb,var(--ember) 34%,transparent);
+}
+.toc a[data-active="1"] .num{background:var(--grad-warm);color:#150c04}
+.toc a[data-read="1"] .num::after{content:"✓";font-size:10px}
+.toc a[data-read="1"] .num i{display:none}
+.toc a .num i{font-style:normal}
+.toc a[data-hidden="1"]{display:none}
+.tocfoot{margin-top:18px;padding:12px 9px;border-top:1px solid var(--line);font-size:11px;color:var(--ink-4);line-height:1.6}
+.tocfoot b{color:var(--ink-2);font-weight:600}
+
+/* ── document ── */
+.doc{min-width:0;padding:0 clamp(18px,3.4vw,52px) 120px}
+.measure{max-width:var(--measure)}
+
+.hero{padding:clamp(38px,6vw,74px) 0 clamp(30px,4vw,50px);position:relative}
+.eyebrow{
+  display:inline-flex;align-items:center;gap:7px;padding:5px 11px;border-radius:999px;
+  border:1px solid color-mix(in srgb,var(--violet) 40%,transparent);
+  background:color-mix(in srgb,var(--violet) 11%,transparent);
+  color:var(--violet);font:600 10.5px/1 var(--mono);letter-spacing:.14em;text-transform:uppercase;
+}
+.hero h1{
+  margin:20px 0 0;font-size:clamp(34px,5.6vw,60px);line-height:1.03;
+  letter-spacing:-.035em;font-weight:680;
+}
+.hero h1 em{font-style:normal;background:var(--grad-hero);-webkit-background-clip:text;background-clip:text;color:transparent}
+.hero p{margin:18px 0 0;font-size:calc(16px * var(--fs));color:var(--ink-2);max-width:60ch}
+.herometa{display:flex;flex-wrap:wrap;gap:8px;margin-top:24px}
+.pill{
+  display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border-radius:999px;
+  font:600 10.5px/1 var(--mono);letter-spacing:.06em;border:1px solid var(--line-2);
+  background:var(--overlay);color:var(--ink-2);
+}
+.pill.ok{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 38%,transparent);background:color-mix(in srgb,var(--ok) 10%,transparent)}
+.pill.cy{color:var(--cyan);border-color:color-mix(in srgb,var(--cyan) 38%,transparent);background:color-mix(in srgb,var(--cyan) 10%,transparent)}
+.pill.mg{color:var(--magenta);border-color:color-mix(in srgb,var(--magenta) 38%,transparent);background:color-mix(in srgb,var(--magenta) 10%,transparent)}
+
+section{padding:clamp(30px,4vw,52px) 0;border-top:1px solid var(--line);scroll-margin-top:calc(var(--top) + 16px)}
+section[data-hidden="1"]{display:none}
+.sechead{display:flex;align-items:flex-start;gap:14px;margin-bottom:6px}
+.secnum{
+  font:700 11px/1 var(--mono);padding:7px 9px;border-radius:8px;flex-shrink:0;margin-top:6px;
+  background:var(--overlay);border:1px solid var(--line);color:var(--ember-3);
+}
+h2{margin:0;font-size:clamp(23px,3vw,32px);line-height:1.15;letter-spacing:-.025em;font-weight:660}
+h3{margin:30px 0 10px;font-size:calc(17px * var(--fs));letter-spacing:-.015em;font-weight:640;color:var(--ink)}
+h4{margin:20px 0 8px;font-size:calc(14px * var(--fs));font-weight:640;color:var(--ink-2)}
+.lede{margin:12px 0 0;color:var(--ink-2);font-size:calc(15.5px * var(--fs))}
+p{margin:14px 0}
+.doc a{color:var(--ember-3);text-decoration-color:color-mix(in srgb,var(--ember) 45%,transparent);text-underline-offset:3px}
+.doc a:hover{color:var(--ember-2)}
+strong{color:var(--ink);font-weight:640}
+code{
+  font:500 .875em/1.5 var(--mono);padding:2px 6px;border-radius:6px;
+  background:var(--overlay);border:1px solid var(--line);color:var(--ember-3);
+  word-break:break-word;
+}
+kbd{
+  display:inline-grid;place-items:center;min-width:26px;height:24px;padding:0 7px;
+  font:600 11px/1 var(--mono);border-radius:7px;color:var(--ink);
+  background:linear-gradient(180deg,var(--overlay),var(--surface));
+  border:1px solid var(--line-2);box-shadow:0 2px 0 var(--line-2),inset 0 1px 0 rgba(255,255,255,.05);
+}
+ul,ol{margin:14px 0;padding-left:22px}
+li{margin:7px 0}
+li::marker{color:var(--ember)}
+
+.card{
+  background:color-mix(in srgb,var(--surface) 82%,transparent);
+  border:1px solid var(--line);border-radius:var(--r-l);padding:20px;margin:20px 0;
+  box-shadow:var(--shadow);
+}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;margin:20px 0}
+.tile{
+  background:var(--surface);border:1px solid var(--line);border-radius:var(--r-m);
+  padding:15px;transition:.2s;
+}
+.tile:hover{border-color:color-mix(in srgb,var(--ember) 34%,transparent);transform:translateY(-2px)}
+.tile h5{margin:0 0 6px;font-size:13.5px;font-weight:640;display:flex;align-items:center;gap:7px}
+.tile p{margin:0;font-size:12.5px;color:var(--ink-3);line-height:1.6}
+.tile .dot{width:7px;height:7px;border-radius:50%;flex-shrink:0}
+
+.note{
+  display:flex;gap:12px;padding:14px 16px;border-radius:var(--r-m);margin:18px 0;
+  border:1px solid;font-size:13.5px;line-height:1.65;
+}
+.note svg{flex-shrink:0;margin-top:2px}
+.note p{margin:0}
+.note.tip{border-color:color-mix(in srgb,var(--ok) 34%,transparent);background:color-mix(in srgb,var(--ok) 8%,transparent);color:var(--ink-2)}
+.note.tip svg{color:var(--ok)}
+.note.warn{border-color:color-mix(in srgb,var(--warn) 34%,transparent);background:color-mix(in srgb,var(--warn) 8%,transparent);color:var(--ink-2)}
+.note.warn svg{color:var(--warn)}
+.note.stop{border-color:color-mix(in srgb,var(--bad) 34%,transparent);background:color-mix(in srgb,var(--bad) 8%,transparent);color:var(--ink-2)}
+.note.stop svg{color:var(--bad)}
+.note.info{border-color:color-mix(in srgb,var(--info) 34%,transparent);background:color-mix(in srgb,var(--info) 8%,transparent);color:var(--ink-2)}
+.note.info svg{color:var(--info)}
+
+.steps{counter-reset:s;list-style:none;padding:0;margin:22px 0}
+.steps li{
+  counter-increment:s;position:relative;padding:0 0 22px 46px;margin:0;
+  border-left:2px solid var(--line);margin-left:15px;
+}
+.steps li:last-child{border-left-color:transparent;padding-bottom:0}
+.steps li::before{
+  content:counter(s);position:absolute;left:-16px;top:-2px;width:30px;height:30px;
+  border-radius:9px;display:grid;place-items:center;font:700 12px/1 var(--mono);
+  background:var(--grad-warm);color:#150c04;box-shadow:0 0 0 4px var(--bg);
+}
+.steps li b{display:block;font-size:14.5px;margin-bottom:3px;color:var(--ink)}
+.steps li span{font-size:13.5px;color:var(--ink-3);line-height:1.65}
+
+.tbl{width:100%;border-collapse:collapse;margin:18px 0;font-size:13px;display:block;overflow-x:auto}
+.tbl table{width:100%;border-collapse:collapse;min-width:440px}
+.tbl th,.tbl td{padding:10px 12px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}
+.tbl th{font:600 10px/1.4 var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--ink-4);white-space:nowrap}
+.tbl td{color:var(--ink-2)}
+.tbl td:first-child{color:var(--ink);font-weight:560;white-space:nowrap}
+.tbl tr:hover td{background:var(--overlay)}
+
+.check{display:flex;flex-direction:column;gap:8px;margin:20px 0}
+.check label{
+  display:flex;align-items:flex-start;gap:11px;padding:12px 14px;border-radius:var(--r-m);
+  background:var(--surface);border:1px solid var(--line);cursor:pointer;transition:.18s;font-size:13.5px;
+}
+.check label:hover{border-color:var(--line-2)}
+.check input{appearance:none;width:19px;height:19px;border-radius:6px;border:1.5px solid var(--line-2);flex-shrink:0;margin-top:1px;cursor:pointer;transition:.18s;position:relative;background:var(--bg)}
+.check input:checked{background:var(--grad-live);border-color:transparent}
+.check input:checked::after{content:"✓";position:absolute;inset:0;display:grid;place-items:center;color:#0b1206;font:700 12px/1 var(--sans)}
+.check label:has(input:checked){border-color:color-mix(in srgb,var(--ok) 34%,transparent);background:color-mix(in srgb,var(--ok) 7%,transparent)}
+.check label:has(input:checked) .ct{color:var(--ink-3);text-decoration:line-through;text-decoration-color:var(--ink-4)}
+.ct b{display:block;color:var(--ink);font-weight:600;margin-bottom:2px}
+.ct span{color:var(--ink-3);font-size:12.5px}
+
+.readbtn{
+  display:inline-flex;align-items:center;gap:7px;margin-top:26px;padding:8px 14px;border-radius:10px;
+  background:var(--overlay);border:1px solid var(--line);color:var(--ink-3);
+  font:600 12px/1 var(--sans);cursor:pointer;transition:.18s;
+}
+.readbtn:hover{color:var(--ink);border-color:var(--line-2)}
+.readbtn[data-on="1"]{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 42%,transparent);background:color-mix(in srgb,var(--ok) 10%,transparent)}
+
+/* ── simulator ── */
+.sim{
+  display:grid;grid-template-columns:minmax(0,1fr) 236px;gap:16px;margin:24px 0;
+  background:var(--surface);border:1px solid var(--line);border-radius:var(--r-xl);
+  padding:16px;box-shadow:var(--shadow);
+}
+.simstage{
+  position:relative;border-radius:var(--r-m);overflow:hidden;background:#0f0b09;
+  aspect-ratio:1;min-height:260px;
+  background-image:
+    linear-gradient(45deg,rgba(255,255,255,.028) 25%,transparent 25%),
+    linear-gradient(-45deg,rgba(255,255,255,.028) 25%,transparent 25%),
+    linear-gradient(45deg,transparent 75%,rgba(255,255,255,.028) 75%),
+    linear-gradient(-45deg,transparent 75%,rgba(255,255,255,.028) 75%);
+  background-size:20px 20px;background-position:0 0,0 10px,10px -10px,-10px 0;
+}
+.simstage canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+.simafter{position:absolute;inset:0;overflow:hidden}
+.simhandle{
+  position:absolute;top:0;bottom:0;width:24px;margin-left:-12px;cursor:ew-resize;touch:none;z-index:5;
+}
+.simhandle::before{content:"";position:absolute;left:50%;top:0;bottom:0;width:2px;transform:translateX(-50%);background:var(--grad-hero)}
+.simhandle::after{
+  content:"⇔";position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
+  width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:12px;
+  background:var(--surface);border:1px solid var(--line-2);color:var(--ember-3);
+}
+.simtag{
+  position:absolute;top:8px;padding:3px 8px;border-radius:6px;z-index:4;
+  font:600 9.5px/1.4 var(--mono);letter-spacing:.08em;
+  background:rgba(0,0,0,.62);backdrop-filter:blur(6px);
+}
+.simtag.l{left:8px;color:var(--ink-2)}
+.simtag.r{right:8px;color:var(--ok)}
+.simctl{display:flex;flex-direction:column;gap:11px;min-width:0}
+.simctl .hd{font:600 10px/1 var(--mono);letter-spacing:.15em;text-transform:uppercase;color:var(--ink-4)}
+
+.sl{display:block}
+.sl .row{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:5px}
+.sl .row span{font-size:11.5px;font-weight:560;color:var(--ink-2)}
+.sl .row b{font:600 11px/1 var(--mono);color:var(--acc,var(--ember))}
+input[type=range]{
+  -webkit-appearance:none;appearance:none;width:100%;height:16px;background:transparent;cursor:pointer;display:block;
+}
+input[type=range]::-webkit-slider-runnable-track{height:4px;border-radius:99px;background:linear-gradient(90deg,var(--acc,var(--ember)) var(--pct,50%),var(--line-2) var(--pct,50%))}
+input[type=range]::-moz-range-track{height:4px;border-radius:99px;background:linear-gradient(90deg,var(--acc,var(--ember)) var(--pct,50%),var(--line-2) var(--pct,50%))}
+input[type=range]::-webkit-slider-thumb{
+  -webkit-appearance:none;width:13px;height:13px;margin-top:-4.5px;border-radius:50%;
+  background:var(--ink);border:2px solid var(--acc,var(--ember));transition:transform .12s;
+}
+input[type=range]::-moz-range-thumb{width:13px;height:13px;border-radius:50%;background:var(--ink);border:2px solid var(--acc,var(--ember))}
+input[type=range]:hover::-webkit-slider-thumb{transform:scale(1.2)}
+input[type=range]:focus-visible{outline:2px solid var(--ember);outline-offset:4px;border-radius:8px}
+
+.chips{display:flex;flex-wrap:wrap;gap:5px}
+.chip{
+  padding:5px 9px;border-radius:8px;font:600 10.5px/1 var(--sans);cursor:pointer;transition:.15s;
+  background:var(--overlay);border:1px solid var(--line);color:var(--ink-3);
+}
+.chip:hover{color:var(--ink);border-color:var(--line-2)}
+.chip[data-on="1"]{background:color-mix(in srgb,var(--ember) 16%,transparent);border-color:color-mix(in srgb,var(--ember) 46%,transparent);color:var(--ember-3)}
+.btnrow{display:flex;gap:6px;flex-wrap:wrap;margin-top:2px}
+.btn{
+  flex:1;min-width:64px;padding:8px 10px;border-radius:9px;cursor:pointer;transition:.16s;
+  font:600 11.5px/1 var(--sans);display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  background:var(--overlay);border:1px solid var(--line);color:var(--ink-2);
+}
+.btn:hover{color:var(--ink);border-color:var(--line-2);transform:translateY(-1px)}
+.btn.primary{background:var(--grad-warm);border-color:transparent;color:#150c04}
+.btn.primary:hover{filter:brightness(1.1)}
+.btn.live{background:var(--grad-live);border-color:transparent;color:#0b1206}
+
+/* ── trim demo ── */
+.trim{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-l);padding:16px;margin:22px 0}
+.trimbar{
+  position:relative;height:52px;border-radius:10px;overflow:hidden;cursor:pointer;touch:none;
+  background:var(--bg);border:1px solid var(--line);margin:12px 0;
+}
+.trimbar .ticks{position:absolute;inset:0;display:flex;pointer-events:none}
+.trimbar .ticks i{flex:1;border-right:1px solid var(--line)}
+.trimbar .keep{position:absolute;top:0;bottom:0;background:color-mix(in srgb,var(--ember) 14%,transparent);pointer-events:none}
+.trimbar .cut{position:absolute;top:0;bottom:0;background:rgba(0,0,0,.55);pointer-events:none}
+[data-theme="paper"] .trimbar .cut{background:rgba(90,60,30,.24)}
+.trimbar .h{position:absolute;top:0;bottom:0;width:14px;margin-left:-7px;cursor:ew-resize;z-index:3}
+.trimbar .h i{display:block;width:3px;height:100%;margin:0 auto;border-radius:2px}
+.trimbar .h.in i{background:var(--ok)}
+.trimbar .h.out i{background:var(--bad)}
+.trimbar .ph{position:absolute;top:0;bottom:0;width:2px;margin-left:-1px;background:var(--cyan);z-index:2;pointer-events:none}
+.trimbar .ph::before{content:"";position:absolute;top:-1px;left:50%;transform:translateX(-50%) rotate(45deg);width:7px;height:7px;background:var(--cyan)}
+.trimread{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.stat{
+  padding:7px 11px;border-radius:9px;background:var(--overlay);border:1px solid var(--line);
+  font:600 11px/1.3 var(--mono);color:var(--ink-2);
+}
+.stat b{color:var(--ink);display:block;font-size:14px;margin-top:2px}
+.stat.acc b{color:var(--ember-3)}
+.stat.cy b{color:var(--cyan)}
+.stat.ok b{color:var(--ok)}
+
+/* ── anatomy ── */
+.anat{width:100%;height:auto;display:block;margin:20px 0;border-radius:var(--r-l);border:1px solid var(--line);background:var(--surface)}
+.anat .zone{cursor:pointer;transition:opacity .18s}
+.anat .zone:hover{opacity:1}
+.anat .zone[data-dim="1"]{opacity:.32}
+.anat text{font-family:var(--sans)}
+.anatlegend{display:flex;flex-wrap:wrap;gap:7px;margin-top:-6px}
+
+/* ── shortcut tester ── */
+.keys{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:8px;margin:20px 0}
+.keyrow{
+  display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:var(--r-m);
+  background:var(--surface);border:1px solid var(--line);transition:.14s;
+}
+.keyrow[data-hit="1"]{
+  border-color:var(--ember);background:color-mix(in srgb,var(--ember) 15%,transparent);
+  transform:scale(1.02);box-shadow:0 0 22px -6px var(--ember);
+}
+.keyrow .kk{display:flex;gap:4px;flex-shrink:0}
+.keyrow .dd{font-size:12px;color:var(--ink-3);line-height:1.4}
+.keyhint{font-size:12px;color:var(--ink-4);margin-top:-6px}
+
+/* ── accordion ── */
+.acc{margin:20px 0;display:flex;flex-direction:column;gap:8px}
+details{
+  background:var(--surface);border:1px solid var(--line);border-radius:var(--r-m);
+  overflow:hidden;transition:border-color .18s;
+}
+details[open]{border-color:color-mix(in srgb,var(--ember) 32%,transparent)}
+details[data-hidden="1"]{display:none}
+summary{
+  padding:13px 15px;cursor:pointer;list-style:none;display:flex;align-items:center;gap:11px;
+  font-size:13.5px;font-weight:600;color:var(--ink);transition:background .15s;
+}
+summary::-webkit-details-marker{display:none}
+summary:hover{background:var(--overlay)}
+summary .sev{
+  font:700 9px/1 var(--mono);padding:4px 6px;border-radius:5px;flex-shrink:0;letter-spacing:.06em;
+}
+.sev.hi{background:color-mix(in srgb,var(--bad) 18%,transparent);color:var(--bad)}
+.sev.md{background:color-mix(in srgb,var(--warn) 18%,transparent);color:var(--warn)}
+.sev.lo{background:color-mix(in srgb,var(--info) 18%,transparent);color:var(--info)}
+summary .arw{margin-left:auto;color:var(--ink-4);transition:transform .22s;flex-shrink:0}
+details[open] summary .arw{transform:rotate(90deg)}
+.accbody{padding:0 15px 15px;font-size:13.5px;color:var(--ink-2);line-height:1.7}
+.accbody dl{margin:0;display:grid;grid-template-columns:auto 1fr;gap:6px 12px}
+.accbody dt{font:600 10px/1.6 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--ink-4)}
+.accbody dd{margin:0}
+
+/* ── code block ── */
+.codeblk{position:relative;margin:16px 0}
+.codeblk pre{
+  margin:0;padding:14px 46px 14px 15px;border-radius:var(--r-m);overflow-x:auto;
+  background:var(--scrim);border:1px solid var(--line);
+  font:500 11.5px/1.75 var(--mono);color:var(--ok);white-space:pre-wrap;word-break:break-word;
+}
+.copy{
+  position:absolute;top:8px;right:8px;width:28px;height:28px;border-radius:7px;
+  background:var(--overlay);border:1px solid var(--line);color:var(--ink-3);
+  display:grid;place-items:center;cursor:pointer;transition:.15s;
+}
+.copy:hover{color:var(--ink);border-color:var(--line-2)}
+.copy[data-done="1"]{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 45%,transparent)}
+
+/* ── deck ── */
+.deck{
+  position:sticky;top:var(--top);height:calc(100vh - var(--top));overflow-y:auto;
+  padding:20px 18px 40px 12px;border-left:1px solid var(--line);
+}
+.deckhd{
+  display:flex;align-items:center;gap:8px;margin:0 0 14px;
+  font:600 10px/1 var(--mono);letter-spacing:.18em;text-transform:uppercase;color:var(--ink-4);
+}
+.deckhd .live{width:6px;height:6px;border-radius:50%;background:var(--ok);box-shadow:0 0 8px var(--ok)}
+[data-motion="on"] .deckhd .live{animation:blip 2.2s ease-in-out infinite}
+@keyframes blip{0%,100%{opacity:1}50%{opacity:.35}}
+.deckgroup{padding:14px 0;border-top:1px solid var(--line)}
+.deckgroup:first-of-type{border-top:none;padding-top:0}
+.deckgroup h6{margin:0 0 11px;font:600 10px/1 var(--mono);letter-spacing:.13em;text-transform:uppercase;color:var(--ink-3)}
+.seg{display:grid;gap:4px;grid-auto-flow:column;grid-auto-columns:1fr}
+.seg button{
+  padding:7px 4px;border-radius:8px;cursor:pointer;transition:.15s;
+  font:600 10.5px/1.2 var(--sans);background:var(--overlay);border:1px solid var(--line);color:var(--ink-3);
+}
+.seg button:hover{color:var(--ink)}
+.seg button[data-on="1"]{background:color-mix(in srgb,var(--violet) 18%,transparent);border-color:color-mix(in srgb,var(--violet) 48%,transparent);color:var(--violet)}
+.swatches{display:flex;gap:5px;margin-top:9px}
+.swatches i{flex:1;height:5px;border-radius:3px}
+
+/* ── reveal ── */
+.rv{opacity:0;transform:translateY(16px);transition:opacity .6s cubic-bezier(.2,.8,.3,1),transform .6s cubic-bezier(.2,.8,.3,1)}
+.rv.in{opacity:1;transform:none}
+[data-motion="off"] .rv{opacity:1;transform:none;transition:none}
+@media (prefers-reduced-motion:reduce){
+  .rv{opacity:1;transform:none;transition:none}
+  html{scroll-behavior:auto}
+  *{animation-duration:.01ms !important;transition-duration:.01ms !important}
+}
+
+mark{background:color-mix(in srgb,var(--warn) 40%,transparent);color:var(--ink);border-radius:3px;padding:0 2px}
+
+/* ── toast ── */
+#toast{
+  position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:90;
+  display:flex;flex-direction:column;gap:7px;align-items:center;pointer-events:none;
+}
+.tst{
+  padding:10px 16px;border-radius:12px;font-size:12.5px;font-weight:560;
+  background:color-mix(in srgb,var(--surface) 94%,transparent);
+  border:1px solid color-mix(in srgb,var(--ok) 40%,transparent);color:var(--ok);
+  backdrop-filter:blur(14px);box-shadow:var(--shadow);animation:rise .26s cubic-bezier(.2,.9,.3,1);
+}
+@keyframes rise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+
+footer{
+  position:relative;z-index:2;border-top:1px solid var(--line);padding:26px clamp(18px,3.4vw,52px);
+  display:flex;flex-wrap:wrap;gap:12px;align-items:center;font-size:11.5px;color:var(--ink-4);
+  max-width:1680px;margin:0 auto;
+}
+footer .sp{margin-left:auto;font-family:var(--mono)}
+
+/* ── responsive ── */
+@media (max-width:1240px){
+  :root{--deck:270px;--toc:230px}
+  .sim{grid-template-columns:minmax(0,1fr) 210px}
+}
+@media (max-width:1080px){
+  .shell{grid-template-columns:var(--toc) minmax(0,1fr)}
+  .deck{
+    position:fixed;top:var(--top);right:0;width:290px;z-index:70;background:var(--surface);
+    transform:translateX(102%);transition:transform .3s cubic-bezier(.2,.8,.3,1);box-shadow:var(--shadow);
+  }
+  .deck[data-open="1"]{transform:none}
+  .drawerbtn{display:grid}
+}
+@media (max-width:820px){
+  .shell{grid-template-columns:minmax(0,1fr)}
+  .toc{
+    position:fixed;top:var(--top);left:0;width:270px;z-index:70;background:var(--surface);
+    transform:translateX(-102%);transition:transform .3s cubic-bezier(.2,.8,.3,1);box-shadow:var(--shadow);
+  }
+  .toc[data-open="1"]{transform:none}
+  .brand span{display:none}
+  .sim{grid-template-columns:minmax(0,1fr)}
+  .simstage{aspect-ratio:16/11;min-height:220px}
+  .scrim{position:fixed;inset:0;z-index:65;background:rgba(0,0,0,.55);backdrop-filter:blur(3px);opacity:0;pointer-events:none;transition:opacity .25s}
+  .scrim[data-on="1"]{opacity:1;pointer-events:auto}
+}
+@media (max-width:560px){
+  .brand b{font-size:13px}
+  .searchwrap{max-width:none}
+  .tools .hide-s{display:none}
+  .hero h1{font-size:31px}
+  .doc{padding:0 16px 90px}
+  .tbl table{min-width:380px}
+}
+
+/* ── print ── */
+@media print{
+  .topbar,.toc,.deck,#ambient,.veil,.grain,#toast,.scrim,.readbtn,.copy,.drawerbtn,.simctl,.btnrow{display:none !important}
+  body{background:#fff;color:#111;font-size:10.5pt}
+  .shell{display:block;padding-top:0;max-width:none}
+  .doc{padding:0}
+  .measure{max-width:none}
+  section{border-top:1px solid #ddd;page-break-inside:avoid;padding:16px 0}
+  .hero{padding:0 0 16px}
+  .hero h1{font-size:26pt;color:#111}
+  .hero h1 em{color:#c2410c;-webkit-text-fill-color:#c2410c}
+  h2{font-size:15pt;color:#111}
+  .card,.tile,.note,details,.trim,.sim{box-shadow:none;border-color:#ddd;background:#fafafa}
+  details{page-break-inside:avoid}
+  details>summary{font-weight:700}
+  details .accbody{display:block !important}
+  .rv{opacity:1;transform:none}
+  a{color:#c2410c}
+  code,kbd{background:#f0f0f0;border-color:#ddd;color:#9a3412}
+  .sim{grid-template-columns:1fr}
+  footer{border-color:#ddd;color:#666}
+}
+</style>
+</head>
+<body>
+
+<canvas id="ambient" aria-hidden="true"></canvas>
+<div class="veil" aria-hidden="true"></div>
+<div class="grain" aria-hidden="true"></div>
+<div class="scrim" id="scrim" aria-hidden="true"></div>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <linearGradient id="ringgrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f97316"/><stop offset=".5" stop-color="#e879f9"/><stop offset="1" stop-color="#22d3ee"/>
+    </linearGradient>
+    <linearGradient id="ag1" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f97316"/><stop offset="1" stop-color="#e879f9"/>
+    </linearGradient>
+    <linearGradient id="ag2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#22d3ee"/><stop offset="1" stop-color="#c084fc"/>
+    </linearGradient>
+    <linearGradient id="ag3" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#a3e635"/><stop offset="1" stop-color="#22d3ee"/>
+    </linearGradient>
+  </defs>
+</svg>
+
+<header class="topbar">
+  <button class="iconbtn drawerbtn" id="tocBtn" aria-label="Open contents">
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+  </button>
+
+  <a class="brand" href="#top">
+    <span class="mark">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 4.5 13.5H11l-1 8.5 8.5-11.5H12l1-8.5Z"/></svg>
+    </span>
+    <b>Reagan<i>XS</i> Studio</b>
+    <span>Field Manual</span>
+  </a>
+
+  <div class="searchwrap">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></svg>
+    <input id="q" type="search" placeholder="Search the manual…" autocomplete="off" aria-label="Search the manual">
+    <span class="qcount" id="qcount">14</span>
+  </div>
+
+  <div class="tools">
+    <div class="ring" title="Reading progress">
+      <svg width="32" height="32" viewBox="0 0 32 32">
+        <circle class="bg" cx="16" cy="16" r="13"/>
+        <circle class="fg" id="ringFg" cx="16" cy="16" r="13" stroke-dasharray="81.68" stroke-dashoffset="81.68"/>
+      </svg>
+      <b id="ringPct">0</b>
+    </div>
+    <button class="iconbtn" id="soundBtn" data-on="1" aria-label="Mute interface sound" title="Interface sound">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5h3.5L12 5.5v13L7.5 14.5H4Z"/><path d="M16 9a4.5 4.5 0 0 1 0 6"/><path d="M18.8 6.4a8 8 0 0 1 0 11.2"/></svg>
+    </button>
+    <button class="iconbtn hide-s" id="printBtn" aria-label="Print or save as PDF" title="Print / Save as PDF">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 9V4h10v5"/><rect x="4" y="9" width="16" height="7" rx="2"/><path d="M7 14h10v6H7z"/></svg>
+    </button>
+    <button class="iconbtn drawerbtn" id="deckBtn" aria-label="Open reading controls">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 12h4M12 12h8M4 17h12M20 17h0"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="17" r="2"/></svg>
+    </button>
+  </div>
+</header>
+
+<div class="shell" id="top">
+
+  <!-- ══ TOC ══ -->
+  <nav class="toc" id="toc" aria-label="Contents">
+    <p class="toctitle">Contents</p>
+    <a href="#s0"><span class="num"><i>00</i></span><span>Quick start</span></a>
+    <a href="#s1"><span class="num"><i>01</i></span><span>Install the desktop app</span></a>
+    <a href="#s2"><span class="num"><i>02</i></span><span>Anatomy of the window</span></a>
+    <a href="#s3"><span class="num"><i>03</i></span><span>Loading media</span></a>
+    <a href="#s4"><span class="num"><i>04</i></span><span>The stage &amp; compare</span></a>
+    <a href="#s5"><span class="num"><i>05</i></span><span>Timeline &amp; trim</span></a>
+    <a href="#s6"><span class="num"><i>06</i></span><span>Restoration chain · live</span></a>
+    <a href="#s7"><span class="num"><i>07</i></span><span>Video output settings</span></a>
+    <a href="#s8"><span class="num"><i>08</i></span><span>Export &amp; the size gate</span></a>
+    <a href="#s9"><span class="num"><i>09</i></span><span>Neural models &amp; posters</span></a>
+    <a href="#s10"><span class="num"><i>10</i></span><span>FFmpeg command export</span></a>
+    <a href="#s11"><span class="num"><i>11</i></span><span>Keyboard shortcuts</span></a>
+    <a href="#s12"><span class="num"><i>12</i></span><span>Troubleshooting</span></a>
+    <a href="#s13"><span class="num"><i>13</i></span><span>Codec policy &amp; privacy</span></a>
+    <div class="tocfoot">
+      <b>Offline ready.</b> This manual is one file with no external assets. Save it, print it, or open it from disk — it works with the network off.
+    </div>
+  </nav>
+
+  <!-- ══ DOCUMENT ══ -->
+  <main class="doc" id="doc">
+    <div class="measure">
+
+      <div class="hero rv">
+        <span class="eyebrow">
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H19v15H6.5A2.5 2.5 0 0 0 4 20.5Z"/><path d="M4 20.5A2.5 2.5 0 0 1 6.5 18H19v3H6.5"/></svg>
+          Field Manual · v2
+        </span>
+        <h1>Restore video and stills<br><em>without leaving the machine.</em></h1>
+        <p>ReaganXS Studio is a windowed, on-device workspace. You drop a clip or a frame, steer a live restoration chain, trim the timeline, and export royalty-free WebM. Nothing is uploaded — decode, filter and encode all happen in this window.</p>
+        <div class="herometa">
+          <span class="pill ok">VP9 · VP8 · OPUS</span>
+          <span class="pill cy">0 bytes uploaded</span>
+          <span class="pill mg">Premium / Desktop</span>
+          <span class="pill">14 chapters</span>
+        </div>
+      </div>
+
+      <!-- 00 -->
+      <section id="s0" data-title="Quick start">
+        <div class="sechead"><span class="secnum">00</span><h2>Quick start — your first export in sixty seconds</h2></div>
+        <p class="lede">The shortest path from a file on disk to a restored WebM in your downloads. Tick each step as you go; progress is saved on this device.</p>
+
+        <div class="check" id="quickCheck">
+          <label><input type="checkbox" data-k="q1"><span class="ct"><b>Open Studio and sign in</b><span>Go to <code>/desktop</code>. Premium or Desktop tier unlocks it. No account? Press <em>Explore a local demo session</em> — everything still runs on your machine.</span></span></label>
+          <label><input type="checkbox" data-k="q2"><span class="ct"><b>Drop a clip onto the stage</b><span>MP4, WebM or MOV. Or press <kbd>⌘</kbd><kbd>O</kbd>. No media handy? Press <em>Test chart</em> for a synthetic still.</span></span></label>
+          <label><input type="checkbox" data-k="q3"><span class="ct"><b>Press <kbd>Space</kbd> to preview</b><span>The right half of the split shows your grade live. Drag the divider to compare against the untouched source.</span></span></label>
+          <label><input type="checkbox" data-k="q4"><span class="ct"><b>Set a trim range</b><span>Scrub to where the clip should begin, press <kbd>I</kbd>. Scrub to the end, press <kbd>O</kbd>. Start with ten seconds.</span></span></label>
+          <label><input type="checkbox" data-k="q5"><span class="ct"><b>Pick 720p · VP9 · 4 Mb/s</b><span>These are the defaults in the Video output panel. They suit almost every first run.</span></span></label>
+          <label><input type="checkbox" data-k="q6"><span class="ct"><b>Press Export video, then Save</b><span>Capture runs in real time — a ten-second trim takes about ten seconds. When the report turns green, press <kbd>⌘</kbd><kbd>S</kbd>.</span></span></label>
+        </div>
+
+        <div class="note tip">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3.5 13.7 9l5.5 1.7-5.5 1.7L12 18l-1.7-5.6L4.8 10.7 10.3 9Z"/></svg>
+          <p><strong>Watch the render meter.</strong> The Hardware panel shows measured frames per second. If it sits below your target fps, drop resolution to 480p or lower Denoise before exporting — a stalled render loop produces a stuttered capture.</p>
+        </div>
+        <button class="readbtn" data-read="s0">Mark chapter as read</button>
+      </section>
+
+      <!-- 01 -->
+      <section id="s1" data-title="Install the desktop app">
+        <div class="sechead"><span class="secnum">01</span><h2>Install the desktop app</h2></div>
+        <p class="lede">Studio is a Progressive Web App. Installed, it opens in its own window with no address bar, launches straight into the workspace, and keeps working when the network drops.</p>
+
+        <div class="grid2">
+          <div class="tile"><h5><span class="dot" style="background:var(--ember)"></span>Chrome &amp; Edge</h5><p>Look for the install glyph at the right end of the address bar, or use the <em>Install</em> button in the Studio title bar. Confirm <em>Install</em>.</p></div>
+          <div class="tile"><h5><span class="dot" style="background:var(--cyan)"></span>Safari on macOS</h5><p>Menu bar → <em>File</em> → <em>Add to Dock</em>. The app appears in Launchpad and opens standalone.</p></div>
+          <div class="tile"><h5><span class="dot" style="background:var(--magenta)"></span>iOS &amp; iPadOS</h5><p>Share sheet → <em>Add to Home Screen</em>. Video export needs a WebM encoder — see chapter 12.</p></div>
+          <div class="tile"><h5><span class="dot" style="background:var(--lime)"></span>Android</h5><p>Chrome menu → <em>Install app</em>, or accept the bottom banner. Lands in the app drawer.</p></div>
+        </div>
+
+        <h3>What installation actually changes</h3>
+        <div class="tbl"><table>
+          <thead><tr><th>Behaviour</th><th>In a browser tab</th><th>Installed</th></tr></thead>
+          <tbody>
+            <tr><td>Launch target</td><td>Whatever URL you typed</td><td>Straight into <code>/desktop</code></td></tr>
+            <tr><td>Window chrome</td><td>Tabs, address bar, bookmarks</td><td>Title bar only</td></tr>
+            <tr><td>Offline</td><td>Depends on cache</td><td>App shell served from the service worker</td></tr>
+            <tr><td>Window controls</td><td>Browser owns them</td><td>Studio title bar becomes draggable on Chromium</td></tr>
+            <tr><td>Storage</td><td>Shared with the site</td><td>Same origin, same saved sessions and library</td></tr>
+          </tbody>
+        </table></div>
+
+        <div class="note info">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.6v.1"/></svg>
+          <p><strong>Already installed and it opens the wrong page?</strong> An installed PWA keeps its cached launch URL until the browser re-reads the manifest. Uninstall the app and reinstall from the fresh deployment — that is immediate. Waiting works too, but can take a day.</p>
+        </div>
+
+        <h3>Offline behaviour, honestly</h3>
+        <p>The shell, icons and this manual are cached, so Studio opens with the network off. The <strong>Local DSP</strong> engine is pure canvas maths and always works offline. <strong>Neural ONNX</strong> weights are fetched from a CDN on first use; if they were never downloaded, Studio falls back to DSP and tells you in the run report rather than failing.</p>
+        <button class="readbtn" data-read="s1">Mark chapter as read</button>
+      </section>
+
+      <!-- 02 -->
+      <section id="s2" data-title="Anatomy of the window">
+        <div class="sechead"><span class="secnum">02</span><h2>Anatomy of the window</h2></div>
+        <p class="lede">Five regions, always in the same place. Hover a region below to isolate it.</p>
+
+        <svg class="anat" id="anat" viewBox="0 0 900 470" role="img" aria-label="Studio layout diagram">
+          <rect x="0" y="0" width="900" height="470" rx="16" fill="var(--surface)"/>
+          <g class="zone" data-z="title">
+            <rect x="14" y="14" width="872" height="40" rx="10" fill="url(#ag1)" opacity=".22"/>
+            <rect x="14" y="14" width="872" height="40" rx="10" fill="none" stroke="var(--ember)" stroke-opacity=".5"/>
+            <circle cx="34" cy="34" r="4.5" fill="#fb7185"/><circle cx="49" cy="34" r="4.5" fill="#fbbf24"/><circle cx="64" cy="34" r="4.5" fill="#a3e635"/>
+            <text x="84" y="39" fill="var(--ink)" font-size="13" font-weight="600">Title bar · session tier · media kind · encoder status</text>
+            <text x="792" y="39" fill="var(--ink-3)" font-size="12">? ♪ ⏻</text>
+          </g>
+          <g class="zone" data-z="left">
+            <rect x="14" y="64" width="196" height="330" rx="10" fill="url(#ag2)" opacity=".16"/>
+            <rect x="14" y="64" width="196" height="330" rx="10" fill="none" stroke="var(--cyan)" stroke-opacity=".45"/>
+            <text x="28" y="88" fill="var(--cyan)" font-size="11" font-weight="700" letter-spacing="1.4">LEFT RAIL</text>
+            <text x="28" y="114" fill="var(--ink-2)" font-size="12">Session</text>
+            <text x="28" y="140" fill="var(--ink-2)" font-size="12">Hardware · render fps</text>
+            <text x="28" y="166" fill="var(--ink-2)" font-size="12">Model · 1–3</text>
+            <text x="28" y="192" fill="var(--ink-2)" font-size="12">Presets</text>
+            <text x="28" y="218" fill="var(--ink-2)" font-size="12">Library · last 8 runs</text>
+            <rect x="28" y="238" width="168" height="42" rx="7" fill="var(--overlay)"/>
+            <rect x="28" y="288" width="168" height="42" rx="7" fill="var(--overlay)"/>
+            <rect x="28" y="338" width="168" height="42" rx="7" fill="var(--overlay)"/>
+          </g>
+          <g class="zone" data-z="stage">
+            <rect x="220" y="64" width="452" height="330" rx="10" fill="var(--bg)"/>
+            <rect x="220" y="64" width="452" height="330" rx="10" fill="none" stroke="var(--ember)" stroke-opacity=".45"/>
+            <rect x="220" y="64" width="452" height="36" rx="10" fill="var(--overlay)"/>
+            <text x="234" y="87" fill="var(--ink-3)" font-size="11">Open · Test chart · Split · Grid · Checker · Zoom</text>
+            <rect x="240" y="116" width="412" height="200" rx="8" fill="var(--scrim)"/>
+            <rect x="240" y="116" width="206" height="200" rx="8" fill="url(#ag1)" opacity=".3"/>
+            <line x1="446" y1="116" x2="446" y2="316" stroke="url(#ag1)" stroke-width="2"/>
+            <circle cx="446" cy="216" r="12" fill="var(--surface)" stroke="var(--line-2)"/>
+            <text x="440" y="220" fill="var(--ember-3)" font-size="11">⇔</text>
+            <text x="252" y="136" fill="var(--ink-3)" font-size="10" font-family="monospace">SOURCE</text>
+            <text x="576" y="136" fill="var(--ok)" font-size="10" font-family="monospace">GRADED</text>
+            <text x="234" y="348" fill="var(--ember-3)" font-size="11" font-weight="700" letter-spacing="1.4">STAGE</text>
+            <text x="300" y="348" fill="var(--ink-3)" font-size="11">before / after · zoom · pan</text>
+            <rect x="234" y="360" width="424" height="22" rx="6" fill="var(--overlay)"/>
+            <text x="244" y="375" fill="var(--ink-4)" font-size="10" font-family="monospace">TIMELINE · in ▸ playhead ◂ out</text>
+          </g>
+          <g class="zone" data-z="right">
+            <rect x="682" y="64" width="204" height="330" rx="10" fill="url(#ag3)" opacity=".14"/>
+            <rect x="682" y="64" width="204" height="330" rx="10" fill="none" stroke="var(--lime)" stroke-opacity=".45"/>
+            <text x="696" y="88" fill="var(--lime)" font-size="11" font-weight="700" letter-spacing="1.4">RIGHT RAIL</text>
+            <text x="696" y="114" fill="var(--ink-2)" font-size="12">Video output / Engine</text>
+            <text x="696" y="140" fill="var(--ink-2)" font-size="12">Restoration chain</text>
+            <text x="696" y="166" fill="var(--ink-2)" font-size="12">Export</text>
+            <text x="696" y="192" fill="var(--ink-2)" font-size="12">FFmpeg command</text>
+            <text x="696" y="218" fill="var(--ink-2)" font-size="12">Run report</text>
+            <rect x="696" y="236" width="176" height="7" rx="4" fill="var(--overlay)"/><rect x="696" y="236" width="112" height="7" rx="4" fill="var(--cyan)"/>
+            <rect x="696" y="256" width="176" height="7" rx="4" fill="var(--overlay)"/><rect x="696" y="256" width="72" height="7" rx="4" fill="var(--violet)"/>
+            <rect x="696" y="276" width="176" height="7" rx="4" fill="var(--overlay)"/><rect x="696" y="276" width="140" height="7" rx="4" fill="var(--ember)"/>
+            <rect x="696" y="296" width="176" height="7" rx="4" fill="var(--overlay)"/><rect x="696" y="296" width="94" height="7" rx="4" fill="var(--lime)"/>
+            <rect x="696" y="326" width="176" height="30" rx="8" fill="url(#ag1)" opacity=".55"/>
+            <text x="742" y="345" fill="var(--ink)" font-size="11" font-weight="600">Export video</text>
+          </g>
+          <g class="zone" data-z="status">
+            <rect x="14" y="404" width="872" height="30" rx="8" fill="var(--overlay)"/>
+            <rect x="14" y="404" width="872" height="30" rx="8" fill="none" stroke="var(--line)"/>
+            <circle cx="32" cy="419" r="4" fill="var(--ok)"/>
+            <text x="44" y="423" fill="var(--ink-3)" font-size="11" font-family="monospace">ready · filename · 1920×1080 → 1280×720 · VP9 30fps · 4 Mb/s · clock</text>
+          </g>
+          <text x="14" y="456" fill="var(--ink-4)" font-size="11">Hover any region to isolate it. On narrow windows the rails become Library / Stage / Controls tabs in the title bar.</text>
+        </svg>
+
+        <div class="anatlegend">
+          <span class="pill" style="color:var(--ember)">Title bar</span>
+          <span class="pill cy">Left rail</span>
+          <span class="pill mg">Stage</span>
+          <span class="pill ok">Right rail</span>
+          <span class="pill">Status bar</span>
+        </div>
+
+        <h3>Reading the title bar chips</h3>
+        <div class="tbl"><table>
+          <thead><tr><th>Chip</th><th>Meaning</th></tr></thead>
+          <tbody>
+            <tr><td>DEMO SESSION</td><td>Local demo, no account. Everything still runs on-device.</td></tr>
+            <tr><td>PREMIUM / DESKTOP</td><td>Verified entitlement. Neural models unlocked.</td></tr>
+            <tr><td>VIDEO / STILL</td><td>Which pipeline the current file will use.</td></tr>
+            <tr><td>WEBM READY</td><td>A royalty-free encoder exists in this browser. Export will work.</td></tr>
+            <tr><td>NO ENCODER</td><td>No WebM encoder. Video export is blocked — see chapter 12.</td></tr>
+          </tbody>
+        </table></div>
+        <button class="readbtn" data-read="s2">Mark chapter as read</button>
+      </section>
+
+      <!-- 03 -->
+      <section id="s3" data-title="Loading media">
+        <div class="sechead"><span class="secnum">03</span><h2>Loading media</h2></div>
+        <p class="lede">Three ways in: drag onto the stage, press <kbd>⌘</kbd><kbd>O</kbd>, or click <em>Open</em>. Studio detects the kind from the file and switches the whole right rail accordingly.</p>
+
+        <div class="tbl"><table>
+          <thead><tr><th>Kind</th><th>Accepted</th><th>Pipeline</th></tr></thead>
+          <tbody>
+            <tr><td>Video</td><td>MP4 · WebM · MOV · MKV · M4V</td><td>Timeline → live DSP → WebM capture</td></tr>
+            <tr><td>Still</td><td>PNG · JPEG · WebP · AVIF · GIF</td><td>Optional neural upscale → DSP → image encode</td></tr>
+            <tr><td>Ceiling</td><td>600 MB per file</td><td>On-device memory budget</td></tr>
+          </tbody>
+        </table></div>
+
+        <div class="note warn">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 4.5 21 19.5H3Z"/><path d="M12 10v4M12 17v.1"/></svg>
+          <p><strong>HEVC will not load in Chromium.</strong> iPhone clips recorded in "High Efficiency" mode use HEVC, which Chrome and Firefox cannot decode. Studio reports this plainly rather than hanging. Re-export the clip as H.264 MP4 or WebM first, or open Studio in Safari where the OS provides the decoder.</p>
+        </div>
+
+        <h3>No media handy? Use the test chart</h3>
+        <p>Press <em>Test chart</em> in the toolbar. Studio generates a synthetic frame containing a luminance ramp, a chroma sweep, six line-pair bursts of increasing frequency, concentric rings, a radial star, colour patches, small text, and injected noise. It is designed so every slider in the chain has something obvious to act on — banding in the ramp, ringing in the bursts, noise in the flat fields.</p>
+
+        <div class="note tip">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 6 9 17l-5-5"/></svg>
+          <p>Loading a new file cleanly tears down the previous one: the object URL is revoked, the video element is unloaded, cached neural results are discarded and the run report resets. You never accumulate memory across a long session.</p>
+        </div>
+        <button class="readbtn" data-read="s3">Mark chapter as read</button>
+      </section>
+
+      <!-- 04 -->
+      <section id="s4" data-title="The stage and compare">
+        <div class="sechead"><span class="secnum">04</span><h2>The stage &amp; compare</h2></div>
+        <p class="lede">The stage always shows two layers: the untouched source underneath, your graded result on top, separated by a draggable divider.</p>
+
+        <div class="grid2">
+          <div class="tile"><h5><span class="dot" style="background:var(--ember)"></span>Split divider</h5><p>Drag the handle anywhere across the frame. The <em>Split</em> toggle snaps between full-after and 50/50.</p></div>
+          <div class="tile"><h5><span class="dot" style="background:var(--cyan)"></span>Hold to compare</h5><p>Press and hold the pill at the bottom of the stage to reveal the untouched source. On stills, <kbd>Space</kbd> does the same.</p></div>
+          <div class="tile"><h5><span class="dot" style="background:var(--violet)"></span>Zoom &amp; pan</h5><p><kbd>⌘</kbd> + wheel, or the toolbar buttons, 40 %–600 %. Above 100 % drag to pan. Above 200 % pixels render crisp so you can judge sharpening honestly.</p></div>
+          <div class="tile"><h5><span class="dot" style="background:var(--lime)"></span>Grid &amp; checker</h5><p>Grid overlays quarters and twentieths for alignment. Checker swaps the backdrop so you can see transparency and edge halos.</p></div>
+        </div>
+
+        <p>Corner badges are live: the left one always reports the true source dimensions; the right one reports your output target and codec for video, or the engine and upscale factor for stills. During a run a scan line sweeps the frame and a progress strip pins to the bottom edge with the current stage, percentage, elapsed time and frame count.</p>
+        <button class="readbtn" data-read="s4">Mark chapter as read</button>
+      </section>
+
+      <!-- 05 -->
+      <section id="s5" data-title="Timeline and trim">
+        <div class="sechead"><span class="secnum">05</span><h2>Timeline &amp; trim</h2></div>
+        <p class="lede">Video only. The strip beneath the stage carries the transport, the trim handles and the playhead. Everything outside the trim range is excluded from the export.</p>
+
+        <h3>Try it — this is the real trim interaction</h3>
+        <p>Drag the green in-handle, the red out-handle, or click anywhere to move the playhead. The estimate below uses the same arithmetic Studio shows on the Bitrate slider.</p>
+
+        <div class="trim">
+          <div class="trimread" style="margin-bottom:4px">
+            <span class="stat cy">Playhead<b id="tPh">00:04.00</b></span>
+            <span class="stat ok">In<b id="tIn">00:02.00</b></span>
+            <span class="stat" style="--x:1"><span style="color:var(--bad)">Out</span><b id="tOut" style="color:var(--bad)">00:12.00</b></span>
+            <span class="stat acc">Span<b id="tSpan">10.00s</b></span>
+            <span class="stat">Est. size @ 4 Mb/s<b id="tSize">4.8 MB</b></span>
+          </div>
+          <div class="trimbar" id="trimBar" role="group" aria-label="Trim practice timeline">
+            <div class="ticks" id="trimTicks"></div>
+            <div class="keep" id="trimKeep"></div>
+            <div class="cut" id="trimCutL"></div>
+            <div class="cut" id="trimCutR"></div>
+            <div class="h in" id="hIn" role="slider" tabindex="0" aria-label="Trim in point" aria-valuemin="0" aria-valuemax="20" aria-valuenow="2"><i></i></div>
+            <div class="h out" id="hOut" role="slider" tabindex="0" aria-label="Trim out point" aria-valuemin="0" aria-valuemax="20" aria-valuenow="12"><i></i></div>
+            <div class="ph" id="trimPh"></div>
+          </div>
+          <div class="btnrow">
+            <button class="btn" id="tSetIn">Set In at playhead</button>
+            <button class="btn" id="tSetOut">Set Out at playhead</button>
+            <button class="btn" id="tFull">Full clip</button>
+          </div>
+        </div>
+
+        <h3>Transport</h3>
+        <div class="tbl"><table>
+          <thead><tr><th>Control</th><th>Action</th></tr></thead>
+          <tbody>
+            <tr><td><kbd>Space</kbd></td><td>Play / pause. Playback resumes from the in-point if the playhead is past the out-point.</td></tr>
+            <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>Step one frame at the currently selected frame rate. Pauses first.</td></tr>
+            <tr><td><kbd>I</kbd></td><td>Set the in-point at the playhead.</td></tr>
+            <tr><td><kbd>O</kbd></td><td>Set the out-point at the playhead.</td></tr>
+            <tr><td>Full</td><td>Reset the trim to the whole clip.</td></tr>
+          </tbody>
+        </table></div>
+
+        <div class="note info">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.6v.1"/></svg>
+          <p>The minimum exportable span is <strong>0.15 s</strong>. Shorter ranges are rejected with a clear message rather than producing an empty file. Remember that the <em>Speed</em> setting divides the span: a 10-second trim at 2× yields a 5-second file.</p>
+        </div>
+        <button class="readbtn" data-read="s5">Mark chapter as read</button>
+      </section>
+
+      <!-- 06 -->
+      <section id="s6" data-title="Restoration chain live simulator">
+        <div class="sechead"><span class="secnum">06</span><h2>The restoration chain — try it live</h2></div>
+        <p class="lede">Six passes run in a fixed order on every frame. Below is the Studio's actual pixel maths running on a synthetic chart in this page. Move a slider and the right half updates immediately — drag the divider to compare.</p>
+
+        <div class="sim">
+          <div class="simstage" id="simStage">
+            <canvas id="simBefore" width="440" height="440"></canvas>
+            <div class="simafter" id="simAfterWrap"><canvas id="simAfter" width="440" height="440"></canvas></div>
+            <span class="simtag l">SOURCE</span>
+            <span class="simtag r">GRADED</span>
+            <div class="simhandle" id="simHandle" role="slider" tabindex="0" aria-label="Compare divider" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50"></div>
+          </div>
+
+          <div class="simctl">
+            <div class="hd">Chain · live</div>
+
+            <label class="sl" style="--acc:var(--cyan)"><span class="row"><span>Denoise</span><b id="vDenoise">22</b></span>
+              <input type="range" id="pDenoise" min="0" max="100" value="22" aria-label="Denoise"></label>
+            <label class="sl" style="--acc:var(--violet)"><span class="row"><span>Deband</span><b id="vDeband">18</b></span>
+              <input type="range" id="pDeband" min="0" max="100" value="18" aria-label="Deband"></label>
+            <label class="sl" style="--acc:var(--ember)"><span class="row"><span>Contrast</span><b id="vContrast">+4</b></span>
+              <input type="range" id="pContrast" min="-50" max="50" value="4" aria-label="Contrast"></label>
+            <label class="sl" style="--acc:var(--magenta)"><span class="row"><span>Saturation</span><b id="vSaturation">+5</b></span>
+              <input type="range" id="pSaturation" min="-50" max="50" value="5" aria-label="Saturation"></label>
+            <label class="sl" style="--acc:var(--lime)"><span class="row"><span>Sharpen</span><b id="vSharpen">34</b></span>
+              <input type="range" id="pSharpen" min="0" max="100" value="34" aria-label="Sharpen"></label>
+            <label class="sl" style="--acc:var(--warn)"><span class="row"><span>Grain</span><b id="vGrain">0</b></span>
+              <input type="range" id="pGrain" min="0" max="100" value="0" aria-label="Grain"></label>
+            <label class="sl" style="--acc:var(--info)"><span class="row"><span>Upscale</span><b id="vScale">2×</b></span>
+              <input type="range" id="pScale" min="1" max="4" step="1" value="2" aria-label="Upscale factor"></label>
+
+            <div class="hd" style="margin-top:2px">Presets</div>
+            <div class="chips" id="simPresets"></div>
+
+            <div class="btnrow">
+              <button class="btn" id="simRand">Randomise</button>
+              <button class="btn" id="simReset">Reset</button>
+            </div>
+            <div class="btnrow">
+              <button class="btn live" id="simSave">Save PNG</button>
+            </div>
+            <p style="margin:2px 0 0;font-size:10.5px;color:var(--ink-4);line-height:1.55" id="simNote">Rendering…</p>
+          </div>
+        </div>
+
+        <h3>What each pass actually does</h3>
+        <div class="tbl"><table>
+          <thead><tr><th>Pass</th><th>Behaviour</th><th>FFmpeg equivalent</th></tr></thead>
+          <tbody>
+            <tr><td>Denoise</td><td>Edge-preserving blend toward a 1-pixel box blur. The blend weight falls to zero across differences greater than 26 levels, so edges survive while flat noise is averaged away.</td><td><code>hqdn3d</code></td></tr>
+            <tr><td>Deband</td><td>Adds deterministic per-pixel dither up to ±2.6 levels. Breaks up the contour steps that 8-bit gradients produce after compression.</td><td><code>gradfun</code></td></tr>
+            <tr><td>Grade</td><td>Contrast pivots around mid-grey 128; saturation interpolates each channel away from Rec. 709 luminance.</td><td><code>eq</code></td></tr>
+            <tr><td>Sharpen</td><td>Unsharp against a 1-pixel blur, with the delta hard-clamped to ±36 levels. The clamp is what stops halos forming around high-contrast edges.</td><td><code>cas</code></td></tr>
+            <tr><td>Grain</td><td>Re-injects synthetic noise up to ±18 levels after sharpening, so the result reads as film texture rather than plastic.</td><td><code>noise</code></td></tr>
+          </tbody>
+        </table></div>
+
+        <div class="note tip">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3.5 13.7 9l5.5 1.7-5.5 1.7L12 18l-1.7-5.6L4.8 10.7 10.3 9Z"/></svg>
+          <p><strong>Order matters.</strong> Denoise before sharpen, always. Sharpening noisy footage amplifies the noise; denoising after sharpening removes the detail you just paid for. Studio enforces this order — you cannot get it wrong by moving sliders.</p>
+        </div>
+
+        <h3>Reading the presets</h3>
+        <div class="grid2">
+          <div class="tile"><h5><span class="dot" style="background:var(--ember)"></span>Photo detail</h5><p>Gentle cleanup, crisp micro-contrast. The safe default for camera footage.</p></div>
+          <div class="tile"><h5><span class="dot" style="background:var(--magenta)"></span>Line art</h5><p>Heavy denoise and deband, strong sharpen, no grain. Flat regions and hard edges.</p></div>
+          <div class="tile"><h5><span class="dot" style="background:var(--cyan)"></span>Screen / text</h5><p>Minimal denoise so glyphs stay intact, maximum deband, zero saturation shift.</p></div>
+          <div class="tile"><h5><span class="dot" style="background:var(--bad)"></span>Noisy rescue</h5><p>Aggressive cleanup before any detail lift. For low-light or heavily compressed sources.</p></div>
+          <div class="tile"><h5><span class="dot" style="background:var(--warn)"></span>Film grain</h5><p>Soft grade, desaturated, synthetic grain. Hides compression artefacts under texture.</p></div>
+          <div class="tile"><h5><span class="dot" style="background:var(--lime)"></span>Broadcast clean</h5><p>Video-safe cleanup with a light touch. The best starting point for most clips.</p></div>
+        </div>
+        <button class="readbtn" data-read="s6">Mark chapter as read</button>
+      </section>
+
+      <!-- 07 -->
+      <section id="s7" data-title="Video output settings">
+        <div class="sechead"><span class="secnum">07</span><h2>Video output settings</h2></div>
+        <p class="lede">The Video output panel appears automatically when a clip is loaded. Every control applies to the next export; changing one mid-capture does not corrupt the running file.</p>
+
+        <div class="tbl"><table>
+          <thead><tr><th>Control</th><th>Range</th><th>What it changes</th></tr></thead>
+          <tbody>
+            <tr><td>Codec</td><td>VP9 · VP8</td><td>VP9 is smaller at equal quality; VP8 encodes faster on weak hardware. Both are royalty-free.</td></tr>
+            <tr><td>Resolution</td><td>480 · 720 · 1080 · SRC</td><td>Caps the longest side. Dimensions are rounded to even numbers, as encoders require.</td></tr>
+            <tr><td>Frame rate</td><td>12 · 24 · 30 · 60</td><td>Capture rate of the canvas stream. Also the step size for frame stepping.</td></tr>
+            <tr><td>Speed</td><td>0.5× · 1× · 1.5× · 2×</td><td>Playback rate during capture. 2× produces a half-length, sped-up file.</td></tr>
+            <tr><td>Bitrate</td><td>0.5 – 20 Mb/s</td><td>Target video bitrate. The slider shows a live size estimate for the current trim.</td></tr>
+            <tr><td>Audio</td><td>on / off</td><td>Routes the clip's audio through Web Audio into the recording as Opus 96 kb/s.</td></tr>
+            <tr><td>Monitor</td><td>on / off</td><td>Whether you hear the audio while capturing. Does not affect the exported file.</td></tr>
+            <tr><td>Size warning</td><td>on / off</td><td>Flags the report when the output exceeds the source size.</td></tr>
+          </tbody>
+        </table></div>
+
+        <h3>Choosing a bitrate</h3>
+        <p>Bitrate multiplied by duration is the file size. Four megabits per second for ten seconds is five megabytes. As a starting point at 30 fps:</p>
+        <div class="tbl"><table>
+          <thead><tr><th>Resolution</th><th>Talking head / screen</th><th>Motion / detail</th></tr></thead>
+          <tbody>
+            <tr><td>480p</td><td>1 – 1.5 Mb/s</td><td>2 Mb/s</td></tr>
+            <tr><td>720p</td><td>2 – 3 Mb/s</td><td>4 – 5 Mb/s</td></tr>
+            <tr><td>1080p</td><td>4 – 6 Mb/s</td><td>8 – 10 Mb/s</td></tr>
+          </tbody>
+        </table></div>
+
+        <div class="note warn">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 4.5 21 19.5H3Z"/><path d="M12 10v4M12 17v.1"/></svg>
+          <p><strong>Capture is real time.</strong> Studio plays the clip and records the processed canvas as it goes, which is what keeps audio in sync. A sixty-second trim takes sixty seconds. There is no fast offline render — plan long exports accordingly, and keep the tab focused so the browser does not throttle the animation loop.</p>
+        </div>
+        <button class="readbtn" data-read="s7">Mark chapter as read</button>
+      </section>
+
+      <!-- 08 -->
+      <section id="s8" data-title="Export and the size gate">
+        <div class="sechead"><span class="secnum">08</span><h2>Export &amp; the size gate</h2></div>
+        <p class="lede">ReaganXS exists to make files smaller. The size gate is how that promise is kept visible rather than assumed.</p>
+
+        <h3>Video</h3>
+        <p>Press <em>Export video</em>. Studio seeks to the in-point, primes the first frame so the stream never opens on black, starts the recorder, then plays through to the out-point. Progress is derived from the actual playhead position, so the percentage never lies. When it finishes, the run report shows frames captured, runtime, output dimensions, byte size and the delta against the source.</p>
+        <p>If the result is larger than the source, the report says so in amber and tells you to lower the bitrate and re-export. It does <strong>not</strong> silently re-encode — you stay in control of the quality trade.</p>
+
+        <h3>Stills</h3>
+        <p>Press <em>Restore</em>. With the size gate on and a lossy format selected, Studio steps quality down through 80, 70, 60, 50 and 42 until the encode fits under the source size. The quality actually used is recorded in the library entry, so recalling it reproduces the real result rather than the setting you started with.</p>
+
+        <div class="note tip">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 6 9 17l-5-5"/></svg>
+          <p><strong>Cancelling is safe.</strong> <kbd>Esc</kbd> or the Cancel button stops the recorder, pauses playback, disconnects the audio graph and cancels the animation loop. Partial chunks are discarded rather than saved as a truncated file.</p>
+        </div>
+
+        <h3>The library</h3>
+        <p>The last eight completed runs are kept with a thumbnail, output dimensions, byte size and the complete parameter set. Click an entry to recall its settings onto the current media. Entries persist on this device and can be removed individually or cleared entirely.</p>
+        <button class="readbtn" data-read="s8">Mark chapter as read</button>
+      </section>
+
+      <!-- 09 -->
+      <section id="s9" data-title="Neural models and posters">
+        <div class="sechead"><span class="secnum">09</span><h2>Neural models &amp; posters</h2></div>
+        <p class="lede">Three shipped models run through ONNX Runtime Web. They are 4× super-resolution networks — genuinely heavy, and honest about it.</p>
+
+        <div class="tbl"><table>
+          <thead><tr><th>Key</th><th>Model</th><th>Family</th><th>Speed</th><th>Detail</th></tr></thead>
+          <tbody>
+            <tr><td><kbd>1</kbd></td><td>BHI RealPLKSR</td><td>CNN · 4×</td><td>92</td><td>78</td></tr>
+            <tr><td><kbd>2</kbd></td><td>Real Web Photo RGT-S</td><td>Transformer · 4×</td><td>54</td><td>88</td></tr>
+            <tr><td><kbd>3</kbd></td><td>DAT2 x4</td><td>Dual-attention · 4×</td><td>20</td><td>97</td></tr>
+          </tbody>
+        </table></div>
+
+        <div class="note stop">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6M15 9l-6 6"/></svg>
+          <p><strong>Neural weights do not run per video frame.</strong> A transformer at 4× takes seconds per frame; realtime capture needs thirty. Video export therefore always uses the DSP chain. This is a deliberate architectural limit, not a bug, and the interface states it rather than pretending otherwise.</p>
+        </div>
+
+        <h3>Restore poster — neural quality where it counts</h3>
+        <p>With a clip loaded, pause on the frame you want and press <em>Restore poster</em>. Studio grabs the current frame, downsamples it to a 512-pixel working size, runs the selected model, and hands back a restored PNG. Use it for thumbnails, cover art, social cards and stills pulled from footage — the places where a genuinely upscaled frame is worth the wait.</p>
+
+        <h3>Engine choice for stills</h3>
+        <div class="grid2">
+          <div class="tile"><h5><span class="dot" style="background:var(--violet)"></span>Neural ONNX</h5><p>Runs the selected model, then shapes the result with the chain. Falls back to DSP with a clear notice if weights are unavailable.</p></div>
+          <div class="tile"><h5><span class="dot" style="background:var(--cyan)"></span>Local DSP</h5><p>Pure canvas convolution. Deterministic, instant, no download, works with the network off.</p></div>
+        </div>
+        <p>Results are cached per model and per file, so re-running with different chain settings does not re-download or re-infer. Switching model or file invalidates the cache.</p>
+        <button class="readbtn" data-read="s9">Mark chapter as read</button>
+      </section>
+
+      <!-- 10 -->
+      <section id="s10" data-title="FFmpeg command export">
+        <div class="sechead"><span class="secnum">10</span><h2>FFmpeg command export</h2></div>
+        <p class="lede">Every slider maps to a real FFmpeg filter. The panel builds the equivalent command live so you can reproduce a Studio look on the server, in a batch script, or on the Tauri desktop build.</p>
+
+        <p>For a still, you get the filter graph alone:</p>
+        <div class="codeblk">
+          <pre id="ffStill">-vf "hqdn3d=0.66:0.66:1.19:1.19,gradfun=0.89:8,eq=contrast=1.040:saturation=1.050,cas=0.27"</pre>
+          <button class="copy" data-copy="#ffStill" aria-label="Copy filter graph">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="8.5" y="8.5" width="12" height="12" rx="2.2"/><path d="M15.5 5.5a2 2 0 0 0-2-2h-8a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2"/></svg>
+          </button>
+        </div>
+
+        <p>For a clip, you get a complete command including trim, scaling, frame rate and Opus audio:</p>
+        <div class="codeblk">
+          <pre id="ffVideo">ffmpeg -ss 2.00 -to 12.00 -i input.mp4 -vf "scale=1280:720:flags=lanczos+accurate_rnd,hqdn3d=0.66:0.66:1.19:1.19,gradfun=0.89:8,eq=contrast=1.040:saturation=1.050,cas=0.27,fps=30" -c:v libvpx-vp9 -crf 32 -b:v 0 -row-mt 1 -deadline good -cpu-used 2 -c:a libopus -b:a 96k -ac 2 -ar 48000 output.webm</pre>
+          <button class="copy" data-copy="#ffVideo" aria-label="Copy FFmpeg command">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="8.5" y="8.5" width="12" height="12" rx="2.2"/><path d="M15.5 5.5a2 2 0 0 0-2-2h-8a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2"/></svg>
+          </button>
+        </div>
+
+        <div class="note info">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.6v.1"/></svg>
+          <p>The commands above update from the simulator in chapter 06 and the trim demo in chapter 05 — move a slider there and watch these change. <code>cas</code> requires FFmpeg 4.3 or newer; on older builds substitute <code>unsharp=5:5:0.6:5:5:0.3</code>.</p>
+        </div>
+        <button class="readbtn" data-read="s10">Mark chapter as read</button>
+      </section>
+
+      <!-- 11 -->
+      <section id="s11" data-title="Keyboard shortcuts">
+        <div class="sechead"><span class="secnum">11</span><h2>Keyboard shortcuts</h2></div>
+        <p class="lede">Press any combination now — matching rows light up. This tester is live.</p>
+        <p class="keyhint">Shortcuts are ignored while you are typing in a text field.</p>
+
+        <div class="keys" id="keys">
+          <div class="keyrow" data-combo="meta+o"><span class="kk"><kbd>⌘</kbd><kbd>O</kbd></span><span class="dd">Open media</span></div>
+          <div class="keyrow" data-combo="meta+enter"><span class="kk"><kbd>⌘</kbd><kbd>↵</kbd></span><span class="dd">Restore still · export video</span></div>
+          <div class="keyrow" data-combo="meta+s"><span class="kk"><kbd>⌘</kbd><kbd>S</kbd></span><span class="dd">Save the current result</span></div>
+          <div class="keyrow" data-combo="meta+r"><span class="kk"><kbd>⌘</kbd><kbd>R</kbd></span><span class="dd">Reset the filter chain</span></div>
+          <div class="keyrow" data-combo="space"><span class="kk"><kbd>Space</kbd></span><span class="dd">Play / pause · hold to compare stills</span></div>
+          <div class="keyrow" data-combo="arrowleft"><span class="kk"><kbd>←</kbd></span><span class="dd">Step one frame back</span></div>
+          <div class="keyrow" data-combo="arrowright"><span class="kk"><kbd>→</kbd></span><span class="dd">Step one frame forward</span></div>
+          <div class="keyrow" data-combo="i"><span class="kk"><kbd>I</kbd></span><span class="dd">Set trim in at playhead</span></div>
+          <div class="keyrow" data-combo="o"><span class="kk"><kbd>O</kbd></span><span class="dd">Set trim out at playhead</span></div>
+          <div class="keyrow" data-combo="1"><span class="kk"><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd></span><span class="dd">Switch restoration model</span></div>
+          <div class="keyrow" data-combo="meta+wheel"><span class="kk"><kbd>⌘</kbd><kbd>wheel</kbd></span><span class="dd">Zoom the stage</span></div>
+          <div class="keyrow" data-combo="escape"><span class="kk"><kbd>Esc</kbd></span><span class="dd">Cancel a run · close a panel</span></div>
+          <div class="keyrow" data-combo="?"><span class="kk"><kbd>?</kbd></span><span class="dd">Open the shortcut overlay</span></div>
+        </div>
+        <p class="keyhint">On Windows and Linux, <kbd>Ctrl</kbd> replaces <kbd>⌘</kbd> everywhere.</p>
+        <button class="readbtn" data-read="s11">Mark chapter as read</button>
+      </section>
+
+      <!-- 12 -->
+      <section id="s12" data-title="Troubleshooting">
+        <div class="sechead"><span class="secnum">12</span><h2>Troubleshooting</h2></div>
+        <p class="lede">Symptom, cause, fix. Search at the top of the page filters this list along with everything else.</p>
+
+        <div class="acc" id="acc">
+          <details data-k="export missing webm encoder safari ios no button">
+            <summary><span class="sev hi">BLOCKED</span>Export video does nothing, or the button is missing<span class="arw">›</span></summary>
+            <div class="accbody"><dl>
+              <dt>Cause</dt><dd>The browser has no WebM encoder. The title bar shows <strong>NO ENCODER</strong>. Safari and iOS WebKit historically expose only MP4 in <code>MediaRecorder</code>, and Studio refuses to fall back to it — that would silently produce H.264.</dd>
+              <dt>Fix</dt><dd>Open Studio in Chrome, Edge or Firefox on desktop. On iOS, use the cloud Process page instead, which encodes on the server.</dd>
+              <dt>Why</dt><dd>Delivering H.264 to paying subscribers is the one service-side royalty trigger ReaganXS avoids. The block is policy, not a defect.</dd>
+            </dl></div>
+          </details>
+
+          <details data-k="stutter choppy dropped frames render fps slow performance">
+            <summary><span class="sev md">QUALITY</span>The exported video stutters or drops frames<span class="arw">›</span></summary>
+            <div class="accbody"><dl>
+              <dt>Cause</dt><dd>The pixel chain could not keep up with the capture rate. The Hardware panel's render meter turns amber and warns when measured fps falls below 70 % of target.</dd>
+              <dt>Fix</dt><dd>Drop Resolution to 480p. Lower Denoise and Sharpen — those two passes each run a full-frame blur. Reduce the frame rate to 24. Close other heavy tabs.</dd>
+              <dt>Also</dt><dd>Keep the window focused. Browsers throttle animation loops in background tabs, which starves the recorder.</dd>
+            </dl></div>
+          </details>
+
+          <details data-k="hevc h265 iphone mov cannot decode load failed">
+            <summary><span class="sev hi">BLOCKED</span>"This browser cannot decode that clip"<span class="arw">›</span></summary>
+            <div class="accbody"><dl>
+              <dt>Cause</dt><dd>Almost always HEVC/H.265 in a MOV or MP4 container — the default on iPhones set to High Efficiency. Chromium and Firefox ship no HEVC decoder.</dd>
+              <dt>Fix</dt><dd>On the iPhone: Settings → Camera → Formats → Most Compatible, then re-record. For existing clips, convert once with <code>ffmpeg -i in.mov -c:v libx264 -crf 18 -c:a aac out.mp4</code>, or open Studio in Safari.</dd>
+            </dl></div>
+          </details>
+
+          <details data-k="playback blocked autoplay click permission">
+            <summary><span class="sev md">BLOCKED</span>"Playback blocked — interact with the page"<span class="arw">›</span></summary>
+            <div class="accbody"><dl>
+              <dt>Cause</dt><dd>The browser requires a user gesture before a media element with an audio graph may play. This happens if export is triggered from a keyboard shortcut before any click.</dd>
+              <dt>Fix</dt><dd>Click anywhere in the stage once, then press Export video again. The gesture unlocks the audio context for the rest of the session.</dd>
+            </dl></div>
+          </details>
+
+          <details data-k="audio missing silent no sound opus track">
+            <summary><span class="sev md">QUALITY</span>The export has no audio<span class="arw">›</span></summary>
+            <div class="accbody"><dl>
+              <dt>Cause</dt><dd>Either the source genuinely has no audio track, the Audio toggle is off, or the browser blocked audio capture. Studio notes this in the run report rather than failing silently.</dd>
+              <dt>Fix</dt><dd>Confirm the Audio (Opus) toggle is on. Turn on Monitor — if you cannot hear it during capture, it is not reaching the recorder. Check the source plays with sound in a normal player.</dd>
+            </dl></div>
+          </details>
+
+          <details data-k="larger bigger output size gate bitrate increase">
+            <summary><span class="sev md">SIZE</span>The output is larger than the source<span class="arw">›</span></summary>
+            <div class="accbody"><dl>
+              <dt>Cause</dt><dd>The source was already efficiently compressed, and your bitrate target exceeds what it needed. Re-encoding cannot invent savings.</dd>
+              <dt>Fix</dt><dd>Lower the Bitrate slider — the live estimate shows the projected size for your trim. Drop resolution. Shorten the trim. If the source is already tiny, there may be nothing to win.</dd>
+            </dl></div>
+          </details>
+
+          <details data-k="neural weights unavailable onnx fallback dsp model download">
+            <summary><span class="sev lo">NOTICE</span>"Neural weights unavailable — completed with the local DSP chain"<span class="arw">›</span></summary>
+            <div class="accbody"><dl>
+              <dt>Cause</dt><dd>The ONNX model could not be fetched or initialised — offline on first use, insufficient memory, or no WebAssembly.</dd>
+              <dt>Fix</dt><dd>This is graceful degradation, not a failure. Your result still completed. Connect once to cache the weights, or switch to BHI, the smallest and fastest model.</dd>
+            </dl></div>
+          </details>
+
+          <details data-k="installed pwa opens wrong page landing marketing start url">
+            <summary><span class="sev lo">SETUP</span>The installed app opens the marketing page<span class="arw">›</span></summary>
+            <div class="accbody"><dl>
+              <dt>Cause</dt><dd>The installed shell cached an older manifest whose launch URL pointed at the site root.</dd>
+              <dt>Fix</dt><dd>Uninstall the app, load <code>/desktop</code> in the browser, and reinstall. The new manifest launches directly into the Studio.</dd>
+            </dl></div>
+          </details>
+
+          <details data-k="memory crash large file 600mb limit tab">
+            <summary><span class="sev hi">BLOCKED</span>The tab crashes on a large clip<span class="arw">›</span></summary>
+            <div class="accbody"><dl>
+              <dt>Cause</dt><dd>Full-resolution frame buffers plus blur intermediates exhaust the tab's memory ceiling, especially on mobile.</dd>
+              <dt>Fix</dt><dd>Stay at or below 720p for long clips. Trim before exporting rather than processing the whole file. Reload the page to release buffers between heavy runs — Studio revokes object URLs on every load, but the browser may still hold decoded frames.</dd>
+            </dl></div>
+          </details>
+
+          <details data-k="session locked premium tier upgrade sign in demo">
+            <summary><span class="sev lo">ACCESS</span>Studio says my tier is not entitled<span class="arw">›</span></summary>
+            <div class="accbody"><dl>
+              <dt>Cause</dt><dd>Studio requires Premium or Desktop. The lock screen shows the tier you actually signed in on.</dd>
+              <dt>Fix</dt><dd>Use the Upgrade plan link, or press <em>Explore a local demo session</em> to evaluate the full workspace with your own media. The demo runs entirely on-device with no account and no upload.</dd>
+            </dl></div>
+          </details>
+        </div>
+        <button class="readbtn" data-read="s12">Mark chapter as read</button>
+      </section>
+
+      <!-- 13 -->
+      <section id="s13" data-title="Codec policy and privacy">
+        <div class="sechead"><span class="secnum">13</span><h2>Codec policy &amp; privacy</h2></div>
+        <p class="lede">Two commitments the product makes and keeps, stated plainly so you can verify them.</p>
+
+        <h3>Royalty-free, by construction</h3>
+        <p>Studio exports <strong>WebM with VP9 or VP8 video and Opus audio</strong>. It never writes H.264 or HEVC. The recorder is always constructed with an explicit codec string; if no royalty-free encoder exists, export is refused rather than falling back to the browser default, which on some platforms would silently produce H.264.</p>
+        <div class="tbl"><table>
+          <thead><tr><th>Stage</th><th>Codec</th><th>Licensing</th></tr></thead>
+          <tbody>
+            <tr><td>Video out</td><td>VP9 / VP8</td><td>Royalty-free</td></tr>
+            <tr><td>Audio out</td><td>Opus 96 kb/s</td><td>Royalty-free</td></tr>
+            <tr><td>Still out</td><td>PNG · JPEG · WebP</td><td>Royalty-free</td></tr>
+            <tr><td>Server pipeline</td><td>SVT-AV1 → VP9, AVIF</td><td>Royalty-free</td></tr>
+            <tr><td>Decoding your input</td><td>Whatever the browser provides</td><td>Vendor-licensed; no obligation passes to you</td></tr>
+          </tbody>
+        </table></div>
+
+        <h3>Nothing leaves the machine</h3>
+        <p>Media is read through a local object URL. Frames are drawn to canvas, filtered in JavaScript, and re-encoded by the browser's own recorder. There is no upload endpoint in the Studio path — the session panel reports <strong>0 bytes</strong> uploaded, and that is a measurement, not a promise.</p>
+        <p>The only network calls Studio makes are signing you in, verifying your entitlement, and fetching ONNX weights on first use. Your media is never in any of them.</p>
+
+        <div class="note tip">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="4.5" y="10.5" width="15" height="10" rx="2.5"/><path d="M8 10.5V7.6a4 4 0 0 1 8 0v2.9"/></svg>
+          <p><strong>Verify it yourself.</strong> Open your browser's network panel, load a clip, run an export. You will see the entitlement check and nothing else. Then run <code>ffprobe</code> on the result: video should read <code>vp9</code> and audio <code>opus</code>.</p>
+        </div>
+
+        <h3>Glossary</h3>
+        <div class="tbl"><table>
+          <tbody>
+            <tr><td>DSP</td><td>Digital signal processing — here, the pure-JavaScript canvas filter chain. No model, no download.</td></tr>
+            <tr><td>ONNX</td><td>Open Neural Network Exchange. The format the super-resolution weights ship in.</td></tr>
+            <tr><td>WebM</td><td>An open container. Holds VP9/VP8 video and Opus audio.</td></tr>
+            <tr><td>Opus</td><td>Royalty-free audio codec. Studio writes it at 96 kb/s stereo, 48 kHz.</td></tr>
+            <tr><td>Bitrate</td><td>Bits per second of video. Multiplied by duration, it is the file size.</td></tr>
+            <tr><td>Deband</td><td>Dithering that breaks up contour steps in smooth gradients.</td></tr>
+            <tr><td>Size gate</td><td>The rule that an output should not exceed its source. Enforced on stills, reported on video.</td></tr>
+            <tr><td>Trim span</td><td>Out-point minus in-point, divided by the Speed factor.</td></tr>
+          </tbody>
+        </table></div>
+        <button class="readbtn" data-read="s13">Mark chapter as read</button>
+      </section>
+
+    </div>
+  </main>
+
+  <!-- ══ DECK ══ -->
+  <aside class="deck" id="deck" aria-label="Reading controls">
+    <p class="deckhd"><span class="live"></span>Reading controls</p>
+
+    <div class="deckgroup">
+      <h6>Theme</h6>
+      <div class="seg" id="themeSeg">
+        <button data-theme="espresso" data-on="1">Espresso</button>
+        <button data-theme="midnight">Midnight</button>
+        <button data-theme="paper">Paper</button>
+      </div>
+      <div class="swatches" id="swatches"></div>
+    </div>
+
+    <div class="deckgroup">
+      <h6>Type</h6>
+      <label class="sl" style="--acc:var(--ember)"><span class="row"><span>Text size</span><b id="vFs">100%</b></span>
+        <input type="range" id="cFs" min="85" max="140" value="100" aria-label="Text size"></label>
+      <label class="sl" style="--acc:var(--cyan)"><span class="row"><span>Line height</span><b id="vLh">1.72</b></span>
+        <input type="range" id="cLh" min="140" max="210" value="172" aria-label="Line height"></label>
+      <label class="sl" style="--acc:var(--violet)"><span class="row"><span>Measure</span><b id="vMw">74ch</b></span>
+        <input type="range" id="cMw" min="46" max="96" value="74" aria-label="Line length"></label>
+    </div>
+
+    <div class="deckgroup">
+      <h6>Comfort</h6>
+      <div class="seg" style="margin-bottom:8px" id="contrastSeg">
+        <button data-contrast="normal" data-on="1">Normal</button>
+        <button data-contrast="high">High contrast</button>
+      </div>
+      <div class="seg" id="motionSeg">
+        <button data-motion="on" data-on="1">Motion on</button>
+        <button data-motion="off">Motion off</button>
+      </div>
+    </div>
+
+    <div class="deckgroup">
+      <h6>Session</h6>
+      <div class="stat" style="width:100%;margin-bottom:8px">Chapters read<b id="deckRead">0 / 14</b></div>
+      <div class="btnrow">
+        <button class="btn" id="expandAll">Expand all</button>
+        <button class="btn" id="collapseAll">Collapse</button>
+      </div>
+      <div class="btnrow">
+        <button class="btn primary" id="printBtn2">Print / PDF</button>
+      </div>
+      <div class="btnrow">
+        <button class="btn" id="resetAll">Reset manual</button>
+      </div>
+    </div>
+
+    <div class="deckgroup">
+      <h6>This page</h6>
+      <p style="margin:0;font-size:11px;color:var(--ink-4);line-height:1.65">
+        One HTML file. No fonts, scripts or images are fetched. Save it anywhere and it still works — including from a USB stick with the network off.
+      </p>
+    </div>
+  </aside>
+</div>
+
+<footer>
+  <span>ReaganXS Studio · Field Manual v2</span>
+  <span class="pill ok">Offline ready</span>
+  <span class="sp">compress first · restore selectively</span>
+</footer>
+
+<div id="toast" aria-live="polite"></div>
+
+<script>
+(function(){
+'use strict';
+
+/* ═══ helpers ═══ */
+var $ = function(s,r){ return (r||document).querySelector(s); };
+var $$ = function(s,r){ return Array.prototype.slice.call((r||document).querySelectorAll(s)); };
+var clamp = function(v,a,b){ return Math.min(b,Math.max(a,v)); };
+var root = document.documentElement;
+
+function ls(k,v){
+  try{
+    if(v===undefined){ var r=localStorage.getItem(k); return r?JSON.parse(r):null; }
+    localStorage.setItem(k,JSON.stringify(v));
+  }catch(e){}
+  return null;
+}
+function bytes(n){
+  if(!n||n<=0) return '0 B';
+  if(n<1024) return n+' B';
+  if(n<1048576) return (n/1024).toFixed(1)+' KB';
+  if(n<1073741824) return (n/1048576).toFixed(2)+' MB';
+  return (n/1073741824).toFixed(2)+' GB';
+}
+function tc(s){
+  s=Math.max(0,s);
+  var m=Math.floor(s/60), sec=Math.floor(s%60), cs=Math.floor((s%1)*100);
+  return String(m).padStart(2,'0')+':'+String(sec).padStart(2,'0')+'.'+String(cs).padStart(2,'0');
+}
+function toast(msg){
+  var t=document.createElement('div');
+  t.className='tst'; t.textContent=msg;
+  $('#toast').appendChild(t);
+  setTimeout(function(){ t.style.transition='opacity .3s'; t.style.opacity='0'; setTimeout(function(){ t.remove(); },320); },2200);
+}
+
+/* ═══ sound ═══ */
+var Sound = {
+  ctx:null, on: ls('rxm_sound')!==false,
+  ensure:function(){
+    if(!this.on) return null;
+    try{
+      if(!this.ctx){
+        var C=window.AudioContext||window.webkitAudioContext;
+        if(!C) return null;
+        this.ctx=new C();
+      }
+      if(this.ctx.state==='suspended') this.ctx.resume();
+      return this.ctx;
+    }catch(e){ return null; }
+  },
+  tone:function(f,d,type,g){
+    var c=this.ensure(); if(!c) return;
+    d=d||0.07; type=type||'sine'; g=g||0.026;
+    var t=c.currentTime, o=c.createOscillator(), gain=c.createGain();
+    o.type=type; o.frequency.setValueAtTime(f,t);
+    gain.gain.setValueAtTime(0.0001,t);
+    gain.gain.linearRampToValueAtTime(g,t+0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0001,t+d);
+    o.connect(gain); gain.connect(c.destination);
+    o.start(t); o.stop(t+d+0.03);
+  },
+  tick:function(){ this.tone(1180,0.032,'square',0.011); },
+  select:function(){ this.tone(660,0.07,'triangle',0.022); },
+  good:function(){ var s=this; [523,659,784].forEach(function(f,i){ setTimeout(function(){ s.tone(f,0.22,'triangle',0.02); }, i*70); }); },
+  open:function(){ var s=this; s.tone(392,0.08,'sine',0.022); setTimeout(function(){ s.tone(587,0.09,'sine',0.018); },55); }
+};
+var soundBtn=$('#soundBtn');
+function paintSound(){
+  soundBtn.dataset.on = Sound.on?'1':'0';
+  soundBtn.setAttribute('aria-label', Sound.on?'Mute interface sound':'Unmute interface sound');
+  soundBtn.innerHTML = Sound.on
+    ? '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5h3.5L12 5.5v13L7.5 14.5H4Z"/><path d="M16 9a4.5 4.5 0 0 1 0 6"/><path d="M18.8 6.4a8 8 0 0 1 0 11.2"/></svg>'
+    : '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5h3.5L12 5.5v13L7.5 14.5H4Z"/><path d="m16.5 9.5 5 5M21.5 9.5l-5 5"/></svg>';
+}
+paintSound();
+soundBtn.addEventListener('click',function(){
+  Sound.on=!Sound.on; ls('rxm_sound',Sound.on); paintSound();
+  if(Sound.on) Sound.select();
+  toast(Sound.on?'Interface sound on':'Interface sound muted');
+});
+
+/* ═══ ambient field ═══ */
+(function(){
+  var c=$('#ambient'), ctx=c.getContext('2d');
+  if(!ctx) return;
+  var raf=0,t=0,dpr=Math.min(2,window.devicePixelRatio||1);
+  var dots=[]; for(var i=0;i<44;i++) dots.push({x:Math.random(),y:Math.random(),s:.25+Math.random()*.85,r:.6+Math.random()*1.8,h:Math.random()});
+  function size(){
+    var w=c.clientWidth||window.innerWidth, h=c.clientHeight||window.innerHeight;
+    c.width=Math.round(w*dpr); c.height=Math.round(h*dpr);
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+  }
+  function hues(){
+    var cs=getComputedStyle(root);
+    return [cs.getPropertyValue('--ember').trim(),cs.getPropertyValue('--violet').trim(),cs.getPropertyValue('--cyan').trim(),cs.getPropertyValue('--magenta').trim()];
+  }
+  function hex2rgb(h){
+    h=h.replace('#','');
+    if(h.length===3) h=h[0]+h[0]+h[1]+h[1]+h[2]+h[2];
+    var n=parseInt(h,16);
+    return [(n>>16)&255,(n>>8)&255,n&255];
+  }
+  var pal=hues().map(hex2rgb);
+  function draw(){
+    var w=c.clientWidth||window.innerWidth, h=c.clientHeight||window.innerHeight;
+    var moving = root.dataset.motion==='on';
+    t += moving?0.0035:0;
+    ctx.clearRect(0,0,w,h);
+    for(var l=0;l<3;l++){
+      ctx.beginPath();
+      var amp=26+l*18, yb=h*(0.28+l*0.22);
+      for(var x=0;x<=w;x+=8){
+        var y=yb+Math.sin(x*0.0042+t*(1+l*0.3)+l)*amp+Math.sin(x*0.011-t*0.6)*amp*0.3;
+        if(x===0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+      }
+      var p=pal[l%pal.length];
+      ctx.strokeStyle='rgba('+p[0]+','+p[1]+','+p[2]+',0.13)';
+      ctx.lineWidth=1.1; ctx.stroke();
+    }
+    for(var i=0;i<dots.length;i++){
+      var d=dots[i];
+      if(moving){ d.x+=d.s*0.00035; if(d.x>1.05) d.x=-0.05; }
+      var px=d.x*w, py=(d.y+Math.sin(t*0.5+d.h*9)*0.012)*h;
+      var q=pal[Math.floor(d.h*pal.length)%pal.length];
+      ctx.beginPath(); ctx.arc(px,py,d.r,0,6.2832);
+      ctx.fillStyle='rgba('+q[0]+','+q[1]+','+q[2]+',0.3)'; ctx.fill();
+    }
+    raf=requestAnimationFrame(draw);
+  }
+  function refresh(){ pal=hues().map(hex2rgb); }
+  size(); draw();
+  window.addEventListener('resize',size);
+  document.addEventListener('visibilitychange',function(){
+    cancelAnimationFrame(raf);
+    if(!document.hidden) raf=requestAnimationFrame(draw);
+  });
+  window.__refreshAmbient=refresh;
+})();
+
+/* ═══ reading prefs ═══ */
+var prefs = Object.assign({theme:'espresso',fs:100,lh:172,mw:74,contrast:'normal',motion:'on'}, ls('rxm_prefs')||{});
+function paintRange(el){
+  var min=+el.min,max=+el.max,v=+el.value;
+  el.style.setProperty('--pct', ((v-min)/(max-min)*100)+'%');
+}
+function applyPrefs(){
+  root.dataset.theme=prefs.theme;
+  root.dataset.contrast=prefs.contrast;
+  root.dataset.motion=prefs.motion;
+  root.style.setProperty('--fs',(prefs.fs/100).toFixed(3));
+  root.style.setProperty('--lh',(prefs.lh/100).toFixed(2));
+  root.style.setProperty('--measure',prefs.mw+'ch');
+  $('#vFs').textContent=prefs.fs+'%';
+  $('#vLh').textContent=(prefs.lh/100).toFixed(2);
+  $('#vMw').textContent=prefs.mw+'ch';
+  $('#cFs').value=prefs.fs; $('#cLh').value=prefs.lh; $('#cMw').value=prefs.mw;
+  [$('#cFs'),$('#cLh'),$('#cMw')].forEach(paintRange);
+  $$('#themeSeg button').forEach(function(b){ b.dataset.on = b.dataset.theme===prefs.theme?'1':'0'; });
+  $$('#contrastSeg button').forEach(function(b){ b.dataset.on = b.dataset.contrast===prefs.contrast?'1':'0'; });
+  $$('#motionSeg button').forEach(function(b){ b.dataset.on = b.dataset.motion===prefs.motion?'1':'0'; });
+  var cs=getComputedStyle(root);
+  var keys=['--ember','--magenta','--violet','--cyan','--lime','--warn','--bad'];
+  $('#swatches').innerHTML=keys.map(function(k){ return '<i style="background:'+cs.getPropertyValue(k).trim()+'"></i>'; }).join('');
+  var meta=document.querySelector('meta[name=theme-color]');
+  if(meta) meta.setAttribute('content', cs.getPropertyValue('--bg').trim());
+  if(window.__refreshAmbient) window.__refreshAmbient();
+  ls('rxm_prefs',prefs);
+}
+$('#cFs').addEventListener('input',function(){ prefs.fs=+this.value; applyPrefs(); });
+$('#cLh').addEventListener('input',function(){ prefs.lh=+this.value; applyPrefs(); });
+$('#cMw').addEventListener('input',function(){ prefs.mw=+this.value; applyPrefs(); });
+['#cFs','#cLh','#cMw'].forEach(function(s){ $(s).addEventListener('change',function(){ Sound.tick(); }); });
+$$('#themeSeg button').forEach(function(b){
+  b.addEventListener('click',function(){ prefs.theme=b.dataset.theme; applyPrefs(); Sound.select(); toast('Theme · '+b.textContent); });
+});
+$$('#contrastSeg button').forEach(function(b){
+  b.addEventListener('click',function(){ prefs.contrast=b.dataset.contrast; applyPrefs(); Sound.tick(); });
+});
+$$('#motionSeg button').forEach(function(b){
+  b.addEventListener('click',function(){ prefs.motion=b.dataset.motion; applyPrefs(); Sound.tick(); });
+});
+applyPrefs();
+
+/* ═══ progress + read state ═══ */
+var readSet = ls('rxm_read')||{};
+var sections = $$('main section');
+function paintRead(){
+  var n=0;
+  sections.forEach(function(s){
+    var on=!!readSet[s.id];
+    if(on) n++;
+    var link=$('.toc a[href="#'+s.id+'"]');
+    if(link) link.dataset.read=on?'1':'0';
+    var btn=$('.readbtn[data-read="'+s.id+'"]',s);
+    if(btn){ btn.dataset.on=on?'1':'0'; btn.textContent=on?'✓ Chapter read':'Mark chapter as read'; }
+  });
+  $('#deckRead').textContent=n+' / '+sections.length;
+}
+$$('.readbtn').forEach(function(b){
+  b.addEventListener('click',function(){
+    var id=b.dataset.read;
+    readSet[id]=!readSet[id];
+    ls('rxm_read',readSet); paintRead();
+    if(readSet[id]){ Sound.good(); toast('Chapter marked as read'); } else Sound.tick();
+  });
+});
+paintRead();
+
+var quick = ls('rxm_quick')||{};
+$$('#quickCheck input').forEach(function(i){
+  i.checked=!!quick[i.dataset.k];
+  i.addEventListener('change',function(){
+    quick[i.dataset.k]=i.checked; ls('rxm_quick',quick);
+    if(i.checked) Sound.good(); else Sound.tick();
+    var all=$$('#quickCheck input').every(function(x){ return x.checked; });
+    if(all) toast('Quick start complete — you know the loop');
+  });
+});
+
+/* ring + scrollspy */
+var ringFg=$('#ringFg'), ringPct=$('#ringPct'), C=2*Math.PI*13;
+ringFg.setAttribute('stroke-dasharray',C.toFixed(2));
+function onScroll(){
+  var h=document.documentElement.scrollHeight-window.innerHeight;
+  var p=h>0?clamp(window.scrollY/h,0,1):0;
+  ringFg.setAttribute('stroke-dashoffset',(C*(1-p)).toFixed(2));
+  ringPct.textContent=Math.round(p*100);
+}
+window.addEventListener('scroll',onScroll,{passive:true});
+onScroll();
+
+if('IntersectionObserver' in window){
+  var spy=new IntersectionObserver(function(es){
+    es.forEach(function(e){
+      if(e.isIntersecting){
+        $$('.toc a').forEach(function(a){ a.dataset.active='0'; });
+        var l=$('.toc a[href="#'+e.target.id+'"]');
+        if(l) l.dataset.active='1';
+      }
+    });
+  },{rootMargin:'-70px 0px -62% 0px',threshold:0});
+  sections.forEach(function(s){ spy.observe(s); });
+
+  var rv=new IntersectionObserver(function(es){
+    es.forEach(function(e){ if(e.isIntersecting){ e.target.classList.add('in'); rv.unobserve(e.target); } });
+  },{rootMargin:'0px 0px -8% 0px',threshold:.05});
+  $$('.rv').forEach(function(e){ rv.observe(e); });
+  sections.forEach(function(s){ s.classList.add('rv'); rv.observe(s); });
+}else{
+  $$('.rv').forEach(function(e){ e.classList.add('in'); });
+}
+
+/* ═══ search ═══ */
+var q=$('#q'), qcount=$('#qcount');
+var index=sections.map(function(s){
+  return {el:s, id:s.id, text:(s.dataset.title+' '+s.textContent).toLowerCase()};
+});
+var accItems=$$('#acc details');
+accItems.forEach(function(d){ d._text=(d.dataset.k+' '+d.textContent).toLowerCase(); });
+
+function clearMarks(){
+  $$('mark').forEach(function(m){
+    var p=m.parentNode; if(!p) return;
+    p.replaceChild(document.createTextNode(m.textContent),m); p.normalize();
+  });
+}
+function markIn(el,term){
+  var walk=document.createTreeWalker(el,NodeFilter.SHOW_TEXT,{acceptNode:function(n){
+    if(!n.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+    var p=n.parentNode.nodeName;
+    if(p==='SCRIPT'||p==='STYLE'||p==='MARK') return NodeFilter.FILTER_REJECT;
+    return n.nodeValue.toLowerCase().indexOf(term)>=0?NodeFilter.FILTER_ACCEPT:NodeFilter.FILTER_REJECT;
+  }});
+  var nodes=[],n;
+  while((n=walk.nextNode())) nodes.push(n);
+  nodes.slice(0,40).forEach(function(node){
+    var i=node.nodeValue.toLowerCase().indexOf(term);
+    if(i<0) return;
+    var mid=node.splitText(i);
+    mid.splitText(term.length);
+    var mk=document.createElement('mark');
+    mk.textContent=mid.nodeValue;
+    mid.parentNode.replaceChild(mk,mid);
+  });
+}
+function runSearch(){
+  var term=q.value.trim().toLowerCase();
+  clearMarks();
+  if(!term){
+    sections.forEach(function(s){ s.dataset.hidden='0'; });
+    $$('.toc a').forEach(function(a){ a.dataset.hidden='0'; });
+    accItems.forEach(function(d){ d.dataset.hidden='0'; });
+    qcount.textContent=sections.length; qcount.dataset.hit='';
+    return;
+  }
+  var hits=0;
+  index.forEach(function(it){
+    var ok=it.text.indexOf(term)>=0;
+    it.el.dataset.hidden=ok?'0':'1';
+    var l=$('.toc a[href="#'+it.id+'"]');
+    if(l) l.dataset.hidden=ok?'0':'1';
+    if(ok){ hits++; markIn(it.el,term); }
+  });
+  accItems.forEach(function(d){ d.dataset.hidden=d._text.indexOf(term)>=0?'0':'1'; });
+  qcount.textContent=hits;
+  qcount.dataset.hit=hits===0?'0':'1';
+}
+var qTimer;
+q.addEventListener('input',function(){ clearTimeout(qTimer); qTimer=setTimeout(runSearch,140); });
+q.addEventListener('keydown',function(e){
+  if(e.key==='Escape'){ q.value=''; runSearch(); q.blur(); }
+  if(e.key==='Enter'){
+    var first=sections.filter(function(s){ return s.dataset.hidden!=='1'; })[0];
+    if(first) first.scrollIntoView({behavior:root.dataset.motion==='on'?'smooth':'auto',block:'start'});
+  }
+});
+
+/* ═══ drawers ═══ */
+var toc=$('#toc'), deck=$('#deck'), scrim=$('#scrim');
+function closeDrawers(){
+  toc.dataset.open='0'; deck.dataset.open='0'; scrim.dataset.on='0';
+}
+$('#tocBtn').addEventListener('click',function(){
+  var open=toc.dataset.open==='1';
+  closeDrawers();
+  if(!open){ toc.dataset.open='1'; scrim.dataset.on='1'; Sound.open(); }
+});
+$('#deckBtn').addEventListener('click',function(){
+  var open=deck.dataset.open==='1';
+  closeDrawers();
+  if(!open){ deck.dataset.open='1'; scrim.dataset.on='1'; Sound.open(); }
+});
+scrim.addEventListener('click',closeDrawers);
+$$('.toc a').forEach(function(a){ a.addEventListener('click',function(){ closeDrawers(); Sound.tick(); }); });
+window.addEventListener('keydown',function(e){ if(e.key==='Escape') closeDrawers(); });
+
+/* ═══ accordion + print + reset ═══ */
+$('#expandAll').addEventListener('click',function(){ accItems.forEach(function(d){ d.open=true; }); Sound.select(); toast('All troubleshooting expanded'); });
+$('#collapseAll').addEventListener('click',function(){ accItems.forEach(function(d){ d.open=false; }); Sound.tick(); });
+accItems.forEach(function(d){ d.addEventListener('toggle',function(){ if(d.open) Sound.tick(); }); });
+
+function doPrint(){ accItems.forEach(function(d){ d.open=true; }); Sound.select(); setTimeout(function(){ window.print(); },120); }
+$('#printBtn').addEventListener('click',doPrint);
+$('#printBtn2').addEventListener('click',doPrint);
+
+$('#resetAll').addEventListener('click',function(){
+  prefs={theme:'espresso',fs:100,lh:172,mw:74,contrast:'normal',motion:'on'};
+  readSet={}; quick={};
+  ls('rxm_read',readSet); ls('rxm_quick',quick);
+  $$('#quickCheck input').forEach(function(i){ i.checked=false; });
+  q.value=''; runSearch(); applyPrefs(); paintRead();
+  Sound.open(); toast('Manual reset to defaults');
+});
+
+/* ═══ copy buttons ═══ */
+$$('.copy').forEach(function(b){
+  b.addEventListener('click',function(){
+    var src=$(b.dataset.copy);
+    if(!src) return;
+    var txt=src.textContent;
+    var done=function(){
+      b.dataset.done='1'; Sound.good(); toast('Copied to clipboard');
+      setTimeout(function(){ b.dataset.done='0'; },1600);
+    };
+    if(navigator.clipboard&&navigator.clipboard.writeText){
+      navigator.clipboard.writeText(txt).then(done).catch(function(){ fallback(); });
+    } else fallback();
+    function fallback(){
+      var ta=document.createElement('textarea');
+      ta.value=txt; ta.style.position='fixed'; ta.style.opacity='0';
+      document.body.appendChild(ta); ta.select();
+      try{ document.execCommand('copy'); done(); }catch(e){ toast('Select the text and copy manually'); }
+      ta.remove();
+    }
+  });
+});
+
+/* ═══ anatomy hover ═══ */
+(function(){
+  var svg=$('#anat'); if(!svg) return;
+  var zones=$$('.zone',svg);
+  zones.forEach(function(z){
+    z.addEventListener('mouseenter',function(){
+      zones.forEach(function(o){ o.dataset.dim = o===z?'0':'1'; });
+    });
+    z.addEventListener('mouseleave',function(){ zones.forEach(function(o){ o.dataset.dim='0'; }); });
+    z.addEventListener('click',function(){ Sound.tick(); });
+  });
+})();
+
+/* ═══ shortcut tester ═══ */
+(function(){
+  var rows=$$('.keyrow');
+  function combo(e){
+    var k=e.key.toLowerCase();
+    var meta=e.metaKey||e.ctrlKey;
+    if(k===' ') k='space';
+    if(meta && k!=='control' && k!=='meta') return 'meta+'+k;
+    return k;
+  }
+  window.addEventListener('keydown',function(e){
+    var tag=(e.target&&e.target.tagName)||'';
+    if(tag==='INPUT'||tag==='TEXTAREA') return;
+    var c=combo(e);
+    var hit=false;
+    rows.forEach(function(r){
+      var want=r.dataset.combo;
+      var match = want===c || (want==='1' && (c==='1'||c==='2'||c==='3'));
+      if(match){ r.dataset.hit='1'; hit=true; setTimeout(function(){ r.dataset.hit='0'; },700); }
+    });
+    if(hit) Sound.tick();
+  });
+})();
+
+/* ═══ pixel pipeline (Studio's actual maths) ═══ */
+function boxBlur(data,w,h,r){
+  var tmp=new Uint8ClampedArray(data.length), out=new Uint8ClampedArray(data.length), win=r*2+1;
+  var x,y,c,i,sum,row,xa,xb,ya,yb;
+  for(y=0;y<h;y++){
+    row=y*w*4;
+    for(c=0;c<3;c++){
+      sum=0;
+      for(i=-r;i<=r;i++) sum+=data[row+clamp(i,0,w-1)*4+c];
+      for(x=0;x<w;x++){
+        tmp[row+x*4+c]=sum/win;
+        xa=clamp(x-r,0,w-1); xb=clamp(x+r+1,0,w-1);
+        sum+=data[row+xb*4+c]-data[row+xa*4+c];
+      }
+    }
+    for(x=0;x<w;x++) tmp[row+x*4+3]=data[row+x*4+3];
+  }
+  for(x=0;x<w;x++){
+    for(c=0;c<3;c++){
+      sum=0;
+      for(i=-r;i<=r;i++) sum+=tmp[(clamp(i,0,h-1)*w+x)*4+c];
+      for(y=0;y<h;y++){
+        out[(y*w+x)*4+c]=sum/win;
+        ya=clamp(y-r,0,h-1); yb=clamp(y+r+1,0,h-1);
+        sum+=tmp[(yb*w+x)*4+c]-tmp[(ya*w+x)*4+c];
+      }
+    }
+    for(y=0;y<h;y++) out[(y*w+x)*4+3]=tmp[(y*w+x)*4+3];
+  }
+  return out;
+}
+function hashNoise(i){
+  var x=(i^0x9e3779b9)>>>0;
+  x=Math.imul(x^(x>>>15),0x85ebca6b)>>>0;
+  x=Math.imul(x^(x>>>13),0xc2b2ae35)>>>0;
+  return (((x^(x>>>16))>>>0)/4294967295)-0.5;
+}
+function applyChain(img,p){
+  var w=img.width,h=img.height,d=img.data;
+  var dn=p.denoise/100, db=p.deband/100, sh=p.sharpen/100, gr=p.grain/100;
+  var ct=1+p.contrast/100, sat=1+p.saturation/100;
+  var i,c,px,n,blur,s,b,a,amt,r,g,bl,l;
+  if(dn>0){
+    blur=boxBlur(d,w,h,1);
+    for(i=0;i<d.length;i+=4){
+      for(c=0;c<3;c++){
+        s=d[i+c]; b=blur[i+c];
+        a=dn*Math.max(0,1-Math.abs(s-b)/26);
+        d[i+c]=s+(b-s)*a;
+      }
+    }
+  }
+  if(db>0){
+    var ampD=db*2.6;
+    for(i=0,px=0;i<d.length;i+=4,px++){
+      n=hashNoise(px)*ampD;
+      d[i]+=n; d[i+1]+=n; d[i+2]+=n;
+    }
+  }
+  if(p.contrast!==0||p.saturation!==0){
+    for(i=0;i<d.length;i+=4){
+      r=(d[i]-128)*ct+128; g=(d[i+1]-128)*ct+128; bl=(d[i+2]-128)*ct+128;
+      l=0.2126*r+0.7152*g+0.0722*bl;
+      d[i]=l+(r-l)*sat; d[i+1]=l+(g-l)*sat; d[i+2]=l+(bl-l)*sat;
+    }
+  }
+  if(sh>0){
+    blur=boxBlur(d,w,h,1); amt=sh*1.75;
+    for(i=0;i<d.length;i+=4){
+      for(c=0;c<3;c++){
+        s=d[i+c];
+        d[i+c]=s+clamp((s-blur[i+c])*amt,-36,36);
+      }
+    }
+  }
+  if(gr>0){
+    var ampG=gr*18;
+    for(i=0,px=0;i<d.length;i+=4,px++){
+      n=hashNoise(px*3+7717)*ampG;
+      d[i]+=n; d[i+1]+=n; d[i+2]+=n;
+    }
+  }
+  return img;
+}
+function drawUpscaled(ctx,src,sw,sh,tw,th){
+  ctx.imageSmoothingEnabled=true; ctx.imageSmoothingQuality='high';
+  var cw=sw,ch=sh,cur=src;
+  while(cw*2<tw&&ch*2<th){
+    var step=document.createElement('canvas');
+    step.width=Math.round(cw*2); step.height=Math.round(ch*2);
+    var sc=step.getContext('2d'); if(!sc) break;
+    sc.imageSmoothingEnabled=true; sc.imageSmoothingQuality='high';
+    sc.drawImage(cur,0,0,step.width,step.height);
+    cur=step; cw=step.width; ch=step.height;
+  }
+  ctx.clearRect(0,0,tw,th);
+  ctx.drawImage(cur,0,0,tw,th);
+}
+
+/* test chart */
+function makeChart(S){
+  var c=document.createElement('canvas'); c.width=S; c.height=S;
+  var x=c.getContext('2d');
+  var bg=x.createLinearGradient(0,0,S,S);
+  bg.addColorStop(0,'#1b1410'); bg.addColorStop(1,'#0e0b09');
+  x.fillStyle=bg; x.fillRect(0,0,S,S);
+  var k=S/620;
+  var ramp=x.createLinearGradient(24*k,0,S-24*k,0);
+  ramp.addColorStop(0,'#120d0a'); ramp.addColorStop(.5,'#6b5a4d'); ramp.addColorStop(1,'#f7ece4');
+  x.fillStyle=ramp; x.fillRect(24*k,24*k,S-48*k,62*k);
+  var hue=x.createLinearGradient(24*k,0,S-24*k,0);
+  ['#f97316','#fbbf24','#a3e635','#22d3ee','#c084fc','#e879f9','#fb7185'].forEach(function(h,i,a){ hue.addColorStop(i/(a.length-1),h); });
+  x.fillStyle=hue; x.fillRect(24*k,96*k,S-48*k,34*k);
+  x.save(); x.translate(24*k,152*k);
+  for(var g=0;g<6;g++){
+    var bw=(S-48*k)/6;
+    for(var i=0;i<22;i++){
+      var lw=(1+g*0.55)*k;
+      x.fillStyle=i%2?'#f7ece4':'#17110d';
+      x.fillRect(g*bw+i*lw*2,0,lw,86*k);
+    }
+  }
+  x.restore();
+  x.strokeStyle='#c084fc'; x.lineWidth=1.4*k;
+  for(var r=12;r<96;r+=9){ x.beginPath(); x.arc(120*k,350*k,r*k,0,6.2832); x.stroke(); }
+  x.strokeStyle='#22d3ee';
+  for(var a2=0;a2<36;a2++){
+    x.beginPath(); x.moveTo(320*k,350*k);
+    x.lineTo(320*k+Math.cos(a2/36*6.2832)*92*k,350*k+Math.sin(a2/36*6.2832)*92*k);
+    x.stroke();
+  }
+  ['#fb7185','#f97316','#fbbf24','#a3e635','#22d3ee','#c084fc'].forEach(function(p,i){
+    x.fillStyle=p; x.fillRect(438*k+(i%3)*54*k,268*k+Math.floor(i/3)*54*k,46*k,46*k);
+  });
+  x.fillStyle='#f7ece4';
+  x.font='600 '+(26*k)+'px ui-sans-serif,system-ui,sans-serif';
+  x.fillText('ReaganXS',24*k,486*k);
+  x.font='400 '+(15*k)+'px ui-monospace,monospace';
+  x.fillStyle='#c9b3a3';
+  x.fillText('RESOLUTION · GRADIENT · CHROMA',24*k,512*k);
+  x.font='400 '+(12*k)+'px ui-monospace,monospace';
+  x.fillStyle='#8d7566';
+  x.fillText('the quick brown fox jumps over 0123456789',24*k,536*k);
+  var nz=x.getImageData(0,0,S,S);
+  for(var j=0,px=0;j<nz.data.length;j+=4,px++){
+    var n=hashNoise(px*5+31)*26;
+    nz.data[j]+=n; nz.data[j+1]+=n; nz.data[j+2]+=n;
+  }
+  x.putImageData(nz,0,0);
+  x.strokeStyle='rgba(249,115,22,.55)'; x.lineWidth=2*k;
+  x.strokeRect(k,k,S-2*k,S-2*k);
+  return c;
+}
+
+/* ═══ simulator ═══ */
+var SIM=440;
+var simP={denoise:22,deband:18,contrast:4,saturation:5,sharpen:34,grain:0,scale:2};
+var SIM_DEFAULT=JSON.parse(JSON.stringify(simP));
+var beforeC=$('#simBefore'), afterC=$('#simAfter');
+var bctx=beforeC.getContext('2d'), actx=afterC.getContext('2d',{willReadFrequently:true});
+var chartCache={};
+var simSplit=50, simTimer=null;
+
+var PRESETS=[
+  {id:'photo',name:'Photo',p:{denoise:18,deband:12,contrast:5,saturation:6,sharpen:38,grain:0}},
+  {id:'anime',name:'Line art',p:{denoise:40,deband:34,contrast:8,saturation:12,sharpen:52,grain:0}},
+  {id:'screen',name:'Screen',p:{denoise:8,deband:46,contrast:3,saturation:0,sharpen:62,grain:0}},
+  {id:'rescue',name:'Rescue',p:{denoise:62,deband:30,contrast:6,saturation:4,sharpen:26,grain:4}},
+  {id:'film',name:'Film',p:{denoise:30,deband:22,contrast:9,saturation:-6,sharpen:22,grain:26}},
+  {id:'broadcast',name:'Broadcast',p:{denoise:34,deband:26,contrast:3,saturation:4,sharpen:28,grain:0}},
+  {id:'neutral',name:'Neutral',p:{denoise:0,deband:0,contrast:0,saturation:0,sharpen:0,grain:0}}
+];
+$('#simPresets').innerHTML=PRESETS.map(function(p){ return '<button class="chip" data-p="'+p.id+'">'+p.name+'</button>'; }).join('');
+
+function chartAt(size){
+  if(!chartCache[size]) chartCache[size]=makeChart(size);
+  return chartCache[size];
+}
+function renderSim(){
+  var t0=performance.now();
+  var small=Math.max(40,Math.round(SIM/simP.scale));
+  var src=chartAt(small);
+  drawUpscaled(bctx,src,small,small,SIM,SIM);
+  drawUpscaled(actx,src,small,small,SIM,SIM);
+  var img=actx.getImageData(0,0,SIM,SIM);
+  applyChain(img,simP);
+  actx.putImageData(img,0,0);
+  var ms=performance.now()-t0;
+  $('#simNote').textContent='Rendered '+SIM+'×'+SIM+' from '+small+'px source in '+ms.toFixed(1)+' ms. Same maths the Studio runs per frame.';
+  updateFFmpeg();
+}
+function queueSim(){
+  clearTimeout(simTimer);
+  simTimer=setTimeout(renderSim,50);
+}
+function paintSimControls(){
+  ['Denoise','Deband','Contrast','Saturation','Sharpen','Grain'].forEach(function(k){
+    var key=k.toLowerCase(), el=$('#p'+k);
+    el.value=simP[key]; paintRange(el);
+    $('#v'+k).textContent=(simP[key]>0&&(key==='contrast'||key==='saturation')?'+':'')+simP[key];
+  });
+  $('#pScale').value=simP.scale; paintRange($('#pScale'));
+  $('#vScale').textContent=simP.scale+'×';
+  $$('#simPresets .chip').forEach(function(c){
+    var pr=PRESETS.filter(function(p){ return p.id===c.dataset.p; })[0];
+    var on=pr && Object.keys(pr.p).every(function(k){ return simP[k]===pr.p[k]; });
+    c.dataset.on=on?'1':'0';
+  });
+}
+['Denoise','Deband','Contrast','Saturation','Sharpen','Grain','Scale'].forEach(function(k){
+  var el=$('#p'+k);
+  el.addEventListener('input',function(){
+    simP[k.toLowerCase()]=+el.value;
+    paintSimControls(); queueSim();
+  });
+  el.addEventListener('change',function(){ Sound.tick(); });
+});
+$$('#simPresets .chip').forEach(function(c){
+  c.addEventListener('click',function(){
+    var pr=PRESETS.filter(function(p){ return p.id===c.dataset.p; })[0];
+    if(!pr) return;
+    Object.keys(pr.p).forEach(function(k){ simP[k]=pr.p[k]; });
+    paintSimControls(); queueSim(); Sound.select(); toast('Preset · '+pr.name);
+  });
+});
+$('#simRand').addEventListener('click',function(){
+  function r(a,b){ return Math.round(a+Math.random()*(b-a)); }
+  simP.denoise=r(6,62); simP.deband=r(4,48); simP.contrast=r(-8,14);
+  simP.saturation=r(-12,18); simP.sharpen=r(14,66);
+  simP.grain=Math.random()>.65?r(6,28):0;
+  paintSimControls(); queueSim(); Sound.open(); toast('Parameters randomised');
+});
+$('#simReset').addEventListener('click',function(){
+  simP=JSON.parse(JSON.stringify(SIM_DEFAULT));
+  paintSimControls(); queueSim(); Sound.tick(); toast('Chain reset');
+});
+$('#simSave').addEventListener('click',function(){
+  afterC.toBlob(function(b){
+    if(!b){ toast('Could not encode the frame'); return; }
+    var u=URL.createObjectURL(b), a=document.createElement('a');
+    a.href=u; a.download='reaganxs-chain-preview.png'; a.click();
+    setTimeout(function(){ URL.revokeObjectURL(u); },1500);
+    Sound.good(); toast('Preview saved as PNG');
+  },'image/png');
+});
+
+/* sim divider */
+(function(){
+  var stage=$('#simStage'), wrap=$('#simAfterWrap'), handle=$('#simHandle'), dragging=false;
+  function paint(){
+    wrap.style.clipPath='inset(0 '+(100-simSplit)+'% 0 0)';
+    handle.style.left=simSplit+'%';
+    handle.setAttribute('aria-valuenow',Math.round(simSplit));
+  }
+  function fromX(cx){
+    var r=stage.getBoundingClientRect();
+    simSplit=clamp((cx-r.left)/r.width*100,2,98); paint();
+  }
+  handle.addEventListener('pointerdown',function(e){
+    e.preventDefault(); dragging=true; handle.setPointerCapture(e.pointerId);
+  });
+  handle.addEventListener('pointermove',function(e){ if(dragging) fromX(e.clientX); });
+  handle.addEventListener('pointerup',function(){ dragging=false; Sound.tick(); });
+  handle.addEventListener('pointercancel',function(){ dragging=false; });
+  stage.addEventListener('pointerdown',function(e){ if(e.target===handle) return; fromX(e.clientX); });
+  handle.addEventListener('keydown',function(e){
+    if(e.key==='ArrowLeft'){ simSplit=clamp(simSplit-4,2,98); paint(); e.preventDefault(); }
+    if(e.key==='ArrowRight'){ simSplit=clamp(simSplit+4,2,98); paint(); e.preventDefault(); }
+  });
+  paint();
+})();
+
+paintSimControls();
+renderSim();
+
+/* ═══ trim demo ═══ */
+var DUR=20, tIn=2, tOut=12, tPh=4, BITRATE=4;
+(function(){
+  var bar=$('#trimBar'), hIn=$('#hIn'), hOut=$('#hOut'), ph=$('#trimPh');
+  var keep=$('#trimKeep'), cl=$('#trimCutL'), cr=$('#trimCutR');
+  $('#trimTicks').innerHTML=new Array(40).join(',').split(',').map(function(){ return '<i></i>'; }).join('');
+  var drag=null;
+  function pct(t){ return clamp(t/DUR*100,0,100); }
+  function paint(){
+    hIn.style.left=pct(tIn)+'%'; hOut.style.left=pct(tOut)+'%'; ph.style.left=pct(tPh)+'%';
+    keep.style.left=pct(tIn)+'%'; keep.style.width=(pct(tOut)-pct(tIn))+'%';
+    cl.style.left='0'; cl.style.width=pct(tIn)+'%';
+    cr.style.right='0'; cr.style.width=(100-pct(tOut))+'%';
+    $('#tPh').textContent=tc(tPh); $('#tIn').textContent=tc(tIn); $('#tOut').textContent=tc(tOut);
+    var span=Math.max(0,tOut-tIn);
+    $('#tSpan').textContent=span.toFixed(2)+'s';
+    $('#tSize').textContent=bytes(BITRATE*1000000/8*span);
+    hIn.setAttribute('aria-valuenow',tIn.toFixed(2));
+    hOut.setAttribute('aria-valuenow',tOut.toFixed(2));
+    updateFFmpeg();
+  }
+  function fromX(cx){
+    var r=bar.getBoundingClientRect();
+    return clamp((cx-r.left)/r.width*DUR,0,DUR);
+  }
+  function start(which,e){
+    e.preventDefault(); e.stopPropagation(); drag=which;
+    e.currentTarget.setPointerCapture(e.pointerId);
+  }
+  hIn.addEventListener('pointerdown',function(e){ start('in',e); });
+  hOut.addEventListener('pointerdown',function(e){ start('out',e); });
+  bar.addEventListener('pointerdown',function(e){ drag='ph'; tPh=fromX(e.clientX); paint(); bar.setPointerCapture(e.pointerId); });
+  function move(e){
+    if(!drag) return;
+    var t=fromX(e.clientX);
+    if(drag==='in') tIn=clamp(t,0,tOut-0.15);
+    else if(drag==='out') tOut=clamp(t,tIn+0.15,DUR);
+    else tPh=t;
+    paint();
+  }
+  bar.addEventListener('pointermove',move);
+  hIn.addEventListener('pointermove',move);
+  hOut.addEventListener('pointermove',move);
+  function end(){ if(drag){ drag=null; Sound.tick(); } }
+  bar.addEventListener('pointerup',end);
+  hIn.addEventListener('pointerup',end);
+  hOut.addEventListener('pointerup',end);
+  bar.addEventListener('pointercancel',end);
+  function keys(el,which){
+    el.addEventListener('keydown',function(e){
+      var d=e.key==='ArrowLeft'?-0.25:e.key==='ArrowRight'?0.25:0;
+      if(!d) return;
+      e.preventDefault();
+      if(which==='in') tIn=clamp(tIn+d,0,tOut-0.15); else tOut=clamp(tOut+d,tIn+0.15,DUR);
+      paint(); Sound.tick();
+    });
+  }
+  keys(hIn,'in'); keys(hOut,'out');
+  $('#tSetIn').addEventListener('click',function(){ tIn=clamp(tPh,0,tOut-0.15); paint(); Sound.select(); });
+  $('#tSetOut').addEventListener('click',function(){ tOut=clamp(tPh,tIn+0.15,DUR); paint(); Sound.select(); });
+  $('#tFull').addEventListener('click',function(){ tIn=0; tOut=DUR; paint(); Sound.tick(); toast('Trim reset to full clip'); });
+  paint();
+})();
+
+/* ═══ FFmpeg mirror ═══ */
+function updateFFmpeg(){
+  var dn=(simP.denoise/100)*3;
+  var parts=[];
+  if(simP.denoise>0) parts.push('hqdn3d='+dn.toFixed(2)+':'+dn.toFixed(2)+':'+(dn*1.8).toFixed(2)+':'+(dn*1.8).toFixed(2));
+  if(simP.deband>0) parts.push('gradfun='+(0.6+(simP.deband/100)*1.6).toFixed(2)+':8');
+  if(simP.contrast!==0||simP.saturation!==0)
+    parts.push('eq=contrast='+(1+simP.contrast/100).toFixed(3)+':saturation='+(1+simP.saturation/100).toFixed(3));
+  if(simP.sharpen>0) parts.push('cas='+((simP.sharpen/100)*0.8).toFixed(2));
+  if(simP.grain>0) parts.push('noise=alls='+Math.round((simP.grain/100)*14)+':allf=t');
+  var still=parts.slice();
+  if(simP.scale!==1) still.unshift('scale=iw*'+simP.scale+':ih*'+simP.scale+':flags=lanczos+accurate_rnd');
+  $('#ffStill').textContent='-vf "'+(still.join(',')||'null')+'"';
+
+  var vid=parts.slice();
+  var w=Math.round(1920*(720/1080)/2)*2, h=720;
+  vid.unshift('scale='+w+':'+h+':flags=lanczos+accurate_rnd');
+  vid.push('fps=30');
+  var trim=(tOut>tIn)?('-ss '+tIn.toFixed(2)+' -to '+tOut.toFixed(2)+' '):'';
+  $('#ffVideo').textContent='ffmpeg '+trim+'-i input.mp4 -vf "'+vid.join(',')+'" -c:v libvpx-vp9 -crf 32 -b:v 0 -row-mt 1 -deadline good -cpu-used 2 -c:a libopus -b:a 96k -ac 2 -ar 48000 output.webm';
+}
+updateFFmpeg();
+
+/* ═══ first paint ═══ */
+$$('.rv').forEach(function(e,i){ setTimeout(function(){ e.classList.add('in'); }, 60+i*45); });
+setTimeout(function(){ toast('Manual ready · works offline'); },700);
+
+})();
+</script>
+</body>
+</html>
