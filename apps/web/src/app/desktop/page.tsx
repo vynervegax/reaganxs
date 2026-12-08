@@ -1988,8 +1988,8 @@ export default function DesktopStudioPage() {
     const writer = new WebMWriter({
       video: { codecId: wc.codecKind === 'av1' ? 'V_AV1' : 'V_VP9', w, h, fps: p.fps },
       audio: audio && audio.chunks.length
-        ? { head: audio.head, delayNs: audio.delayNs, channels: audio.channels, rate: 48000 }
-        : null,
+  ? { head: audio.head, delayNs: audio.delayNs, channels: audio.channels, rate: 48000 }
+  : undefined,
       durationMs: outDur * 1000,
     }, audio?.chunks ?? []);
 
