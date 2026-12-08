@@ -3390,7 +3390,7 @@ export default function DesktopStudioPage() {
                       ['Sample rate', '48 000 Hz'],
                       ['Duration', `${(span / params.speed).toFixed(2)}s`],
                       ['Est. size', formatBytes(estAudioBytes)],
-                      ['Strategy', src.file.size <= exactAudioBudget() ? 'exact decode' : 'real-time stream'],
+                      ['Strategy', source?.file.size && source.file.size <= exactAudioBudget() ? 'exact decode' : 'real-time stream'],
                     ].map(([k, v]) => (
                       <div key={k} className="flex justify-between text-[10.5px]">
                         <span className="text-[#8d7566]">{k}</span>
