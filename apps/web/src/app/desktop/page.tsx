@@ -522,7 +522,12 @@ class Bytes {
   elS(id: number[], s: string) { const p = new Bytes(s.length || 1); p.str(s); this.el(id, p); }
   elB(id: number[], b: Uint8Array) { const p = new Bytes(b.length || 1); p.raw(b); this.el(id, p); }
   view() { return this.buf.subarray(0, this.len); }
-  take(): Uint8Array { const c = new Uint8Array(this.len); c.set(this.view()); return c; }
+  take(): Uint8Array {
+  const view = this.buf.subarray(0, this.len);
+  const copy = new Uint8Array(view.byteLength);
+  copy.set(view);
+  return copy;
+}
 }
 
 function opusHead(channels: number, preSkip: number, rate: number) {
