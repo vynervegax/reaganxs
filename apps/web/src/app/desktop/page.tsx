@@ -551,7 +551,13 @@ this.parts.push(copy);
   setHasVideo(v: boolean) { this.hasVideo = v; }
 
   private flush() {
-    if (this.cluster) { this.parts.push(this.cluster.take()); this.cluster = null; }
+    if (this.cluster) {
+  const view = this.cluster.take();
+  const copy = new Uint8Array(view.byteLength);
+  copy.set(view);
+  this.parts.push(copy);
+  this.cluster = null;
+}
   }
   private open(ms: number) {
     this.flush();
