@@ -3,83 +3,157 @@ import fs from 'fs';
 import path from 'path';
 import { COMPRESS } from '../config/constants';
 
-const AV1_TIMEOUT_MS = 45 * 60 * 1000; // < ~800 MB
-const AV1_TIMEOUT_LARGE_MS = 75 * 60 * 1000; // ≥ ~800 MB
-const VP9_TIMEOUT_MS = 20 * 60 * 1000;
-const VP9_TIMEOUT_LARGE_MS = 35 * 60 * 1000;
+// Balanced timeouts
+const AV1_TIMEOUT_MS = 25 * 60 * 1000;
+const AV1_TIMEOUT_LARGE_MS = 40 * 60 * 1000;
+const AV1_TIMEOUT_HUGE_MS = 50 * 60 * 1000;
+const VP9_TIMEOUT_MS = 10 * 60 * 1000;
+const VP9_TIMEOUT_LARGE_MS = 15 * 60 * 1000;
+const VP9_TIMEOUT_HUGE_MS = 40 * 60 * 1000;
 
-const LARGE_MB = 800;
+const LARGE_MB = 500;
+const HUGE_MB = 1000;
 
-function inputMb(inputPath: string): number {
-  try {
-    return fs.statSync(inputPath).size / (1024 * 1024);
-  } catch {
-    return 0;
-  }
+export type DeviceTier = 'weak' | 'strong';
+export type NetworkSpeed = 'slow' | 'fast';
+export type ContentType = 'video' | 'screen' | 'image' | 'other';
+export type Platform = 'web' | 'pwa' | 'tauri';
+export type RestoreModelId = 'none' | 'real-web-photo-rgt-s' | 'bhi' | 'dat2';
+
+export interface CompressionDecision {
+  codec: 'av1' | 'vp9';
+  crf: number;
+  preset: number;
+  shouldRestore: boolean;
+  restoreModel: RestoreModelId;
+  scenario: number;
 }
 
-function av1TimeoutFor(inputPath: string): number {
-  return inputMb(inputPath) >= LARGE_MB ? AV1_TIMEOUT_LARGE_MS : AV1_TIMEOUT_MS;
+export type CompressOptions = {
+  forceVp9?: boolean;
+  tier?: string;
+  network?: NetworkSpeed;
+  device?: DeviceTier;
+  content?: ContentType;
+  platform?: Platform;
+};
+
+export type CompressResult = {
+  outputPath: string;
+  codec: string;
+  compressedSize: number;
+  savingsPercent: number;
+  scenario: number;
+  decision: CompressionDecision;
+};
+
+function av1PresetFor(mb: number): number {
+  if (mb >= HUGE_MB) return 11;
+  if (mb >= LARGE_MB) return 10;
+  return 8;
 }
 
-function vp9TimeoutFor(inputPath: string): number {
-  return inputMb(inputPath) >= LARGE_MB ? VP9_TIMEOUT_LARGE_MS : VP9_TIMEOUT_MS;
+function av1CrfFor(mb: number): number {
+  if (mb >= HUGE_MB) return 30;
+  if (mb >= LARGE_MB) return 28;
+  return 26;
 }
 
-/** Slightly faster preset only for very large inputs; CRF stays the same */
-function av1PresetFor(inputPath: string): string {
-  return inputMb(inputPath) >= LARGE_MB ? '10' : COMPRESS.av1.preset;
+export function decideCompression(opts: {
+  network: NetworkSpeed;
+  device: DeviceTier;
+  sizeMB: number;
+  content: ContentType;
+  isDemo: boolean;
+  platform: Platform;
+}): CompressionDecision {
+  const crf = av1CrfFor(opts.sizeMB);
+  const preset = av1PresetFor(opts.sizeMB);
+  return {
+    codec: 'av1',
+    crf,
+    preset,
+    shouldRestore: false,
+    restoreModel: 'none',
+    scenario: opts.sizeMB >= HUGE_MB ? 8 : opts.sizeMB >= LARGE_MB ? 7 : 6,
+  };
+}
+
+export function detectContentFromPath(p: string): ContentType {
+  const ext = path.extname(p).toLowerCase();
+  if (['.png', '.jpg', '.jpeg', '.webp', '.avif', '.gif', '.bmp', '.tif', '.tiff'].includes(ext)) return 'image';
+  if (['.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v', '.ts'].includes(ext)) return 'video';
+  return 'other';
+}
+
+function inputMb(p: string): number {
+  try { return fs.statSync(p).size / (1024 * 1024); } catch { return 0; }
+}
+
+function sizeClass(mb: number): 'normal' | 'large' | 'huge' {
+  if (mb >= HUGE_MB) return 'huge';
+  if (mb >= LARGE_MB) return 'large';
+  return 'normal';
+}
+
+function av1TimeoutFor(mb: number): number {
+  const c = sizeClass(mb);
+  return c === 'huge' ? AV1_TIMEOUT_HUGE_MS : c === 'large' ? AV1_TIMEOUT_LARGE_MS : AV1_TIMEOUT_MS;
+}
+
+function vp9TimeoutFor(mb: number): number {
+  const c = sizeClass(mb);
+  return c === 'huge' ? VP9_TIMEOUT_HUGE_MS : c === 'large' ? VP9_TIMEOUT_LARGE_MS : VP9_TIMEOUT_MS;
 }
 
 function run(args: string[], timeoutMs: number): Promise<void> {
   return new Promise((resolve, reject) => {
     console.log('[compress]', args.join(' '));
     const p = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
-
     let err = '';
     const timer = setTimeout(() => {
       p.kill('SIGKILL');
-      reject(
-        new Error(`FFmpeg timed out after ${Math.round(timeoutMs / 1000)}s`)
-      );
+      reject(new Error(`FFmpeg timed out after ${Math.round(timeoutMs / 1000)}s`));
     }, timeoutMs);
-
     p.stderr.on('data', (d) => (err += d.toString()));
-
     p.on('close', (code, signal) => {
       clearTimeout(timer);
       if (code === 0) return resolve();
-      if (signal === 'SIGKILL') {
-        return reject(new Error('FFmpeg killed (likely OOM or timeout)'));
-      }
+      if (signal === 'SIGKILL') return reject(new Error('FFmpeg killed (likely OOM or timeout)'));
       reject(new Error(err.slice(-2000) || `FFmpeg exited with code ${code}`));
     });
-
-    p.on('error', (e) => {
-      clearTimeout(timer);
-      reject(e);
-    });
+    p.on('error', (e) => { clearTimeout(timer); reject(e); });
   });
 }
 
+function savingsPercent(original: number, compressed: number): number {
+  if (original <= 0) return 0;
+  return Math.round(((original - compressed) / original) * 1000) / 10;
+}
+
 export const compressionService = {
-  async compress(inputPath: string): Promise<{
-    outputPath: string;
-    codec: string;
-    compressedSize: number;
-  }> {
+  decideCompression,
+  detectContentFromPath,
+
+  async compress(inputPath: string, opts: CompressOptions = {}): Promise<CompressResult> {
     const dir = path.dirname(inputPath);
     const stem = path.basename(inputPath, path.extname(inputPath));
     const av1 = path.join(dir, `${stem}_av1.mp4`);
     const vp9 = path.join(dir, `${stem}_vp9.webm`);
 
     const mb = inputMb(inputPath);
-    const av1Timeout = av1TimeoutFor(inputPath);
-    const vp9Timeout = vp9TimeoutFor(inputPath);
-    const av1Preset = av1PresetFor(inputPath);
+    const originalSize = fs.statSync(inputPath).size;
+    const decision = decideCompression({
+      network: opts.network ?? 'fast',
+      device: opts.device ?? 'strong',
+      sizeMB: mb,
+      content: opts.content ?? detectContentFromPath(inputPath),
+      isDemo: opts.tier === 'demo',
+      platform: opts.platform ?? 'web',
+    });
 
     console.log(
-      `[compress] input=${mb.toFixed(1)}MB av1Timeout=${Math.round(av1Timeout / 1000)}s vp9Timeout=${Math.round(vp9Timeout / 1000)}s preset=${av1Preset}`
+      `[compress] input=${mb.toFixed(1)}MB crf=${decision.crf} preset=${decision.preset} scenario=${decision.scenario}`
     );
 
     const audio = [
@@ -89,7 +163,13 @@ export const compressionService = {
       '-ar', COMPRESS.audio.rate,
     ];
 
-    // Full resolution — no scale
+    // Mild scale only on very large files
+    const scale = mb >= 1500
+      ? ['-vf', 'scale=min(1280\\,iw):-2']
+      : mb >= HUGE_MB
+        ? ['-vf', 'scale=min(1600\\,iw):-2']
+        : [];
+
     try {
       await run(
         [
@@ -98,31 +178,39 @@ export const compressionService = {
           '-map', '0:v:0',
           '-map', '0:a:0?',
           '-c:v', COMPRESS.av1.codec,
-          '-preset', av1Preset,
-          '-crf', COMPRESS.av1.crf,
+          '-preset', String(decision.preset),
+          '-crf', String(decision.crf),
           '-pix_fmt', 'yuv420p',
-          '-svtav1-params', 'lp=1',
+          '-svtav1-params', 'lp=1:tune=0:fast-decode=1',
           '-threads', '2',
+          ...scale,
           ...audio,
           '-movflags', '+faststart',
           '-sn',
           av1,
         ],
-        av1Timeout
+        av1TimeoutFor(mb)
       );
 
       if (fs.existsSync(av1) && fs.statSync(av1).size > 0) {
+        const size = fs.statSync(av1).size;
         return {
           outputPath: av1,
           codec: COMPRESS.av1.codec,
-          compressedSize: fs.statSync(av1).size,
+          compressedSize: size,
+          savingsPercent: savingsPercent(originalSize, size),
+          scenario: decision.scenario,
+          decision,
         };
       }
     } catch (e: any) {
       console.warn('[compress] AV1 → VP9', e?.message?.slice?.(0, 200));
     }
 
-    // Fast VP9 fallback (still CRF 28 for size target)
+    // VP9 fallback (still reasonable CRF)
+    const vp9Crf = mb >= HUGE_MB ? '32' : mb >= LARGE_MB ? '30' : '28';
+    const cpuUsed = mb >= HUGE_MB ? '7' : '6';
+
     await run(
       [
         '-hide_banner', '-y',
@@ -130,28 +218,33 @@ export const compressionService = {
         '-map', '0:v:0',
         '-map', '0:a:0?',
         '-c:v', COMPRESS.vp9.codec,
-        '-crf', COMPRESS.vp9.crf,
+        '-crf', vp9Crf,
         '-b:v', '0',
-        '-cpu-used', '8',
+        '-cpu-used', cpuUsed,
         '-deadline', 'realtime',
         '-row-mt', '1',
         '-threads', '2',
         '-pix_fmt', 'yuv420p',
+        ...scale,
         ...audio,
         '-sn',
         vp9,
       ],
-      vp9Timeout
+      vp9TimeoutFor(mb)
     );
 
     if (!fs.existsSync(vp9) || fs.statSync(vp9).size === 0) {
       throw new Error('Compression failed (empty output)');
     }
 
+    const size = fs.statSync(vp9).size;
     return {
       outputPath: vp9,
       codec: COMPRESS.vp9.codec,
-      compressedSize: fs.statSync(vp9).size,
+      compressedSize: size,
+      savingsPercent: savingsPercent(originalSize, size),
+      scenario: decision.scenario,
+      decision: { ...decision, codec: 'vp9', crf: Number(vp9Crf) },
     };
   },
 };
