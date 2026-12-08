@@ -2063,8 +2063,8 @@ export default function DesktopStudioPage() {
     const finalWriter = new WebMWriter({
       video: { codecId: wc.codecKind === 'av1' ? 'V_AV1' : 'V_VP9', priv: videoPriv, w, h, fps: p.fps },
       audio: audio && audio.chunks.length
-        ? { head: audio.head, delayNs: audio.delayNs, channels: audio.channels, rate: 48000 }
-        : null,
+  ? { head: audio.head, delayNs: audio.delayNs, channels: audio.channels, rate: 48000 }
+  : undefined,
       durationMs: outDur * 1000,
     }, audio?.chunks ?? []);
     void writer;
