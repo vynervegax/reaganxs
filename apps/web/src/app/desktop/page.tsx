@@ -489,24 +489,33 @@ function canvasToBlob(c: HTMLCanvasElement, type: string, q: number): Promise<Bl
   return new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('Encode failed'))), type, q));
 }
 
-/* ── EBML writer, clusters flush to Blob parts ───────────────────────────── */
+/* ── EBML writer: clusters flush to Blob parts ───────────────────────────── */
 
 class Bytes {
-  buf: Uint8Array; len = 0;
+  buf: Uint8Array;
+  len = 0;
   constructor(cap = 4096) { this.buf = new Uint8Array(cap); }
+
   private need(n: number) {
     if (this.len + n <= this.buf.length) return;
     let cap = this.buf.length * 2;
     while (cap < this.len + n) cap *= 2;
-    const nb = new Uint8Array(cap); nb.set(this.buf.subarray(0, this.len)); this.buf = nb;
+    const nb = new Uint8Array(cap);
+    nb.set(this.buf.subarray(0, this.len));
+    this.buf = nb;
   }
+
   u8(v: number) { this.need(1); this.buf[this.len++] = v & 0xff; }
   raw(a: Uint8Array) { this.need(a.length); this.buf.set(a, this.len); this.len += a.length; }
   str(s: string) { for (let i = 0; i < s.length; i++) this.u8(s.charCodeAt(i)); }
   id(a: number[]) { for (const v of a) this.u8(v); }
   uintBE(v: number, n: number) { for (let i = n - 1; i >= 0; i--) this.u8(Math.floor(v / 2 ** (8 * i))); }
   int16(v: number) { const x = v < 0 ? v + 65536 : v; this.u8((x >> 8) & 0xff); this.u8(x & 0xff); }
-  f64(v: number) { const b = new Uint8Array(8); new DataView(b.buffer).setFloat64(0, v); this.raw(b); }
+  f64(v: number) {
+    const ab = new ArrayBuffer(8);
+    new DataView(ab).setFloat64(0, v);
+    this.raw(new Uint8Array(ab));
+  }
   vint(v: number) {
     let len = 1;
     while (len < 8 && v >= 2 ** (7 * len) - 1) len++;
@@ -521,18 +530,22 @@ class Bytes {
   elF(id: number[], v: number) { const p = new Bytes(8); p.f64(v); this.el(id, p); }
   elS(id: number[], s: string) { const p = new Bytes(s.length || 1); p.str(s); this.el(id, p); }
   elB(id: number[], b: Uint8Array) { const p = new Bytes(b.length || 1); p.raw(b); this.el(id, p); }
-  view() { return this.buf.subarray(0, this.len); }
-  take(): Uint8Array {
-  const view = this.buf.subarray(0, this.len);
-  const copy = new Uint8Array(view.byteLength);
-  copy.set(view);
-  return copy;
-}
+
+  view(): Uint8Array { return this.buf.subarray(0, this.len); }
+
+  /** Copy into a fresh ArrayBuffer. ArrayBuffer is unambiguously a BlobPart;
+   *  a Uint8Array view is not, once TS 5.7+ widens its buffer to ArrayBufferLike. */
+  take(): ArrayBuffer {
+    const ab = new ArrayBuffer(this.len);
+    new Uint8Array(ab).set(this.buf.subarray(0, this.len));
+    return ab;
+  }
 }
 
-function opusHead(channels: number, preSkip: number, rate: number) {
-  const b = new Uint8Array(19);
-  const dv = new DataView(b.buffer);
+function opusHead(channels: number, preSkip: number, rate: number): Uint8Array {
+  const ab = new ArrayBuffer(19);
+  const b = new Uint8Array(ab);
+  const dv = new DataView(ab);
   const tag = 'OpusHead';
   for (let i = 0; i < 8; i++) b[i] = tag.charCodeAt(i);
   b[8] = 1; b[9] = channels;
@@ -551,7 +564,7 @@ type MuxCfg = {
 };
 
 class WebMWriter {
-  private parts: BlobPart[] = [];
+  private parts: ArrayBuffer[] = [];
   private cluster: Bytes | null = null;
   private clusterMs = 0;
   private audio: AudioChunk[];
@@ -561,6 +574,7 @@ class WebMWriter {
   constructor(cfg: MuxCfg, audio: AudioChunk[] = []) {
     this.audio = audio;
     this.hasVideo = !!cfg.video;
+
     const head = new Bytes(512);
     const ebml = new Bytes(64);
     ebml.elU([0x42, 0x86], 1); ebml.elU([0x42, 0xf7], 1);
@@ -568,6 +582,7 @@ class WebMWriter {
     ebml.elS([0x42, 0x82], 'webm');
     ebml.elU([0x42, 0x87], 2); ebml.elU([0x42, 0x85], 2);
     head.el([0x1a, 0x45, 0xdf, 0xa3], ebml);
+
     head.id([0x18, 0x53, 0x80, 0x67]);
     head.raw(new Uint8Array([0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]));
 
@@ -606,15 +621,20 @@ class WebMWriter {
     head.el([0x16, 0x54, 0xae, 0x6b], tracks);
     this.parts.push(head.take());
   }
+
   private audioTrack() { return this.hasVideo ? 2 : 1; }
-  private flush() { if (this.cluster) { this.parts.push(this.cluster.take()); this.cluster = null; } }
+
+  private flush() {
+    if (this.cluster) { this.parts.push(this.cluster.take()); this.cluster = null; }
+  }
+
   private open(ms: number) {
     this.flush();
     this.cluster = new Bytes(1 << 18);
     this.clusterMs = Math.max(0, Math.round(ms));
-    const c = new Bytes(16); c.elU([0xe7], this.clusterMs);
-    this.cluster.raw(c.take());
+    this.cluster.elU([0xe7], this.clusterMs);
   }
+
   private write(track: number, data: Uint8Array, us: number, key: boolean) {
     const ms = Math.round(us / 1000);
     if (!this.cluster || (track === 1 && this.hasVideo && key) || ms - this.clusterMs > 1000) this.open(ms);
@@ -622,10 +642,9 @@ class WebMWriter {
     if (rel < -32000 || rel > 32000) { this.open(ms); rel = 0; }
     const b = new Bytes(data.length + 8);
     b.vint(track); b.int16(rel); b.u8(key ? 0x80 : 0x00); b.raw(data);
-    const wrapped = new Bytes(b.len + 8);
-    wrapped.el([0xa3], b);
-    this.cluster!.raw(wrapped.take());
+    this.cluster!.el([0xa3], b);
   }
+
   pushVideo(us: number, data: Uint8Array, key: boolean) {
     const at = this.audioTrack();
     while (this.ai < this.audio.length && this.audio[this.ai].us <= us) {
@@ -634,7 +653,9 @@ class WebMWriter {
     }
     this.write(1, data, us, key);
   }
+
   pushAudioOnly(us: number, data: Uint8Array) { this.write(1, data, us, true); }
+
   finish(): Blob {
     const at = this.audioTrack();
     while (this.ai < this.audio.length) {
@@ -648,15 +669,28 @@ class WebMWriter {
 
 function descBytes(d: unknown): Uint8Array | null {
   if (!d) return null;
-  if (d instanceof ArrayBuffer) return new Uint8Array(d);
-  if (ArrayBuffer.isView(d)) return new Uint8Array(d.buffer.slice(d.byteOffset, d.byteOffset + d.byteLength));
+  if (d instanceof ArrayBuffer) {
+    const ab = new ArrayBuffer(d.byteLength);
+    new Uint8Array(ab).set(new Uint8Array(d));
+    return new Uint8Array(ab);
+  }
+  if (ArrayBuffer.isView(d)) {
+    const v = d as ArrayBufferView;
+    const ab = new ArrayBuffer(v.byteLength);
+    new Uint8Array(ab).set(new Uint8Array(v.buffer, v.byteOffset, v.byteLength));
+    return new Uint8Array(ab);
+  }
   return null;
 }
+
 function preSkipFromHead(h: Uint8Array | null) {
   if (!h || h.length < 12) return 312;
   return h[10] | (h[11] << 8);
 }
-async function validateWebM(blob: Blob, expectW: number, expectDur: number, audioOnly: boolean) {
+
+async function validateWebM(
+  blob: Blob, expectW: number, expectDur: number, audioOnly: boolean
+) {
   if (blob.size < 512) return false;
   const url = URL.createObjectURL(blob);
   const el = document.createElement(audioOnly ? 'audio' : 'video');
