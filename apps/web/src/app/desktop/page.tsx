@@ -1003,7 +1003,7 @@ export default function Studio() {
       setJob((j) => ({ ...j, label: 'mux', pct: 95 }));
       await enc.flush(); enc.close();
       const blob = mux.done();
-      if (!await sane(blob, d.w, secs)) throw new Error('Restored file failed its decode check.');
+      if (!await sane(blob, d.w, secs, false)) throw new Error('Restored file failed its decode check.');
       finish('restore', blob, d.w, d.h, wc.kind, made, secs, performance.now() - t0,
         `${made} frames restored from the original at ${d.w}×${d.h}. Clean ${q.clean} · smooth ${q.smooth} · crisp ${q.crisp} · tone ${q.tone > 0 ? '+' : ''}${q.tone}. Compare it against the compressed pass below.`);
     } catch (e) { fail(e); }
