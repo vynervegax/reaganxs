@@ -540,7 +540,10 @@ class WebMWriter {
       tracks.el([0xae], a);
     }
     head.el([0x16, 0x54, 0xae, 0x6b], tracks);
-    this.parts.push(head.take());
+    const view = head.take();
+const copy = new Uint8Array(view.byteLength);
+copy.set(view);
+this.parts.push(copy);
   }
 
   private audioTrack() { return this.hasVideo ? 2 : 1; }
