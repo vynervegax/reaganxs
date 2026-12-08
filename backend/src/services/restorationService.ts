@@ -53,11 +53,12 @@ export function planRestoration(
     };
   }
 
+  // Web: compression only — no restore
   if (platform === 'web') {
     return {
-      shouldRestore: true,
-      model: 'real-web-photo-rgt-s',
-      reason: `scenario-${decision.scenario}-web-rgt-s`,
+      shouldRestore: false,
+      model: 'none',
+      reason: 'web-compress-only',
     };
   }
 

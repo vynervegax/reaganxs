@@ -28,7 +28,7 @@ const HISTORY_KEY = 'rx_studio_history_v4';
 const VIEW_KEY = 'rx_studio_view';
 const PRESET_KEY = 'rx_studio_user_presets';
 const MAX_FILE_BYTES = 2 * 1024 * 1024 * 1024;
-const AUDIO_DECODE_LIMIT = 400 * 1024 * 1024;
+const AUDIO_DECODE_LIMIT = 2 * 1024 * 1024 * 1024; // 2 GB
 
 type Engine = 'neural' | 'dsp';
 type Tier = 'demo' | 'free' | 'premium' | 'desktop';
