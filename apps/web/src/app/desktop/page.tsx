@@ -911,7 +911,7 @@ export default function Studio() {
       setJob((j) => ({ ...j, label: 'mux', pct: 95 }));
       await enc.flush(); enc.close();
       const blob = mux.done();
-      if (!await sane(blob, d.w, secs)) throw new Error('Muxed file failed its decode check.');
+      if (!await sane(blob, d.w, secs, false)) throw new Error('Muxed file failed its decode check.');
 
       const notes = [`${made} frames encoded in ${(performance.now() - t0) / 1000 | 0}s at ${(bps / 1e6).toFixed(1)} Mb/s ${wc.kind.toUpperCase()}.`];
       if (q.codec === 'av1' && wc.kind === 'vp9') notes.push('AV1 unavailable — VP9 used. VP8 and H.264 are never used.');
