@@ -1918,7 +1918,7 @@ export default function DesktopStudioPage() {
 
     const audioChunks = audio?.chunks ?? [];
     let writer: WebMWriter | null = null;
-    let first: { data: Uint8Array; us: number; key: boolean } | null = null;
+    let first = null as { data: Uint8Array; us: number; key: boolean } | null;
     let priv: Uint8Array | null = null;
     let encError: string | null = null;
 
@@ -3782,14 +3782,14 @@ export default function DesktopStudioPage() {
                     {job.frameMs > 0 ? ` · ${job.frameMs.toFixed(1)} ms/f` : ''} · esc to cancel
                   </p>
                   {!job.chainOn ? (
-                    <p className="text-[10px] leading-snug text-[#bef264]">
-                      Chain bypassed — frames go straight from the decoder to the encoder with no pixel readback.
-                    </p>
-                  ) : job.pathNote ? null : (
-                    <p className="text-[10px] leading-snug text-[#8d7566]">
-                      Rendering slower than playback is expected and harmless — timestamps are written per frame, not from the clock.
-                    </p>
-                  )}
+  <p className="text-[10px] leading-snug text-[#bef264]">
+    Chain bypassed — frames go straight from the decoder to the encoder with no pixel readback.
+  </p>
+) : job.pathUsed === 'offline' ? (
+  <p className="text-[10px] leading-snug text-[#8d7566]">
+    Rendering slower than playback is expected and harmless — timestamps are written per frame, not from the clock.
+  </p>
+) : null}
                 </div>
               ) : (
                 <p className="text-[10.5px] leading-snug text-[#6d5a4e]">
