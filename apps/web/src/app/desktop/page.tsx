@@ -102,13 +102,28 @@ type Artifact = {
 
 type Job = {
   status: 'idle' | 'running' | 'done' | 'error';
-  phase: string; stage: string; progress: number; elapsed: number;
-  error: string | null; notice: string | null;
-  engineUsed: Engine | null; codecUsed: VideoCodec | null;
+  phase: string;
+  stage: string;
+  progress: number;
+  elapsed: number;
+  error: string | null;
+  notice: string | null;
+  engineUsed: Engine | null;
+  codecUsed: VideoCodec | null;
   pathUsed: ExportMode | null;
-  outW: number; outH: number; outBytes: number;
-  url: string | null; kind: MediaKind | null; mime: string | null;
-  frames: number; totalFrames: number; uniqueFps: number;
+  stageKind: string | null;     // add
+  outW: number;
+  outH: number;
+  outBytes: number;
+  url: string | null;
+  kind: MediaKind | null;
+  mime: string | null;
+  frames: number;
+  totalFrames: number;
+  uniqueFps: number;
+  renderFps: number;             // add
+  frameMs: number;               // add
+  chainOn: boolean;              // add
 };
 
 type HistoryItem = {
@@ -2167,6 +2182,32 @@ export default function DesktopStudioPage() {
     });
     return started;
   }, []);
+
+const INITIAL_JOB: Job = {
+  status: 'idle',
+  phase: '',
+  stage: '',
+  progress: 0,
+  elapsed: 0,
+  error: null,
+  notice: null,
+  engineUsed: null,
+  codecUsed: null,
+  pathUsed: null,
+  stageKind: null,
+  outW: 0,
+  outH: 0,
+  outBytes: 0,
+  url: null,
+  kind: null,
+  mime: null,
+  frames: 0,
+  totalFrames: 0,
+  uniqueFps: 0,
+  renderFps: 0,
+  frameMs: 0,
+  chainOn: true,
+};
 
   const finishJob = useCallback((notice: string | null, frames: number, total: number, started: number) => {
     if (jobTimer.current) window.clearInterval(jobTimer.current);
