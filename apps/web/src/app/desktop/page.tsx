@@ -470,7 +470,7 @@ function canvasToBlob(c: HTMLCanvasElement, type: string, q: number): Promise<Bl
 /* ── EBML writer: clusters flush straight to Blob parts ──────────────────── */
 
 class Bytes {
-  buf: Uint8Array; len = 0;
+  buf: Uint8Array<ArrayBuffer>; len = 0;
   constructor(cap = 4096) { this.buf = new Uint8Array(cap); }
   private need(n: number) {
     if (this.len + n <= this.buf.length) return;
@@ -499,8 +499,8 @@ class Bytes {
   elF(id: number[], v: number) { const p = new Bytes(8); p.f64(v); this.el(id, p); }
   elS(id: number[], s: string) { const p = new Bytes(s.length || 1); p.str(s); this.el(id, p); }
   elB(id: number[], b: Uint8Array) { const p = new Bytes(b.length || 1); p.raw(b); this.el(id, p); }
-  view() { return this.buf.subarray(0, this.len); }
-  take(): Uint8Array { const c = new Uint8Array(this.len); c.set(this.view()); return c; }
+  view(): Uint8Array<ArrayBuffer> { return this.buf.subarray(0, this.len); }
+  take(): Uint8Array<ArrayBuffer> { const c = new Uint8Array(this.len); c.set(this.view()); return c; }
 }
 function opusHead(channels: number, preSkip: number, rate: number) {
   const b = new Uint8Array(19);
