@@ -102,11 +102,13 @@ type Artifact = {
 
 type Job = {
   status: 'idle' | 'running' | 'done' | 'error';
-  stageKind: StageKind | null;
   phase: string; stage: string; progress: number; elapsed: number;
   error: string | null; notice: string | null;
-  frames: number; totalFrames: number; renderFps: number; frameMs: number;
-  chainOn: boolean;
+  engineUsed: Engine | null; codecUsed: VideoCodec | null;
+  pathUsed: ExportMode | null;
+  outW: number; outH: number; outBytes: number;
+  url: string | null; kind: MediaKind | null; mime: string | null;
+  frames: number; totalFrames: number; uniqueFps: number;
 };
 
 type HistoryItem = {
@@ -1154,9 +1156,26 @@ export default function DesktopStudioPage() {
   const [caps, setCaps] = useState({ av1: null as string | null, vp9: null as string | null, webcodecs: false, worklet: false });
 
   const [job, setJob] = useState<Job>({
-    status: 'idle', stageKind: null, phase: '', stage: '', progress: 0, elapsed: 0,
-    error: null, notice: null, frames: 0, totalFrames: 0, renderFps: 0, frameMs: 0, chainOn: true,
-  });
+  status: 'idle',
+  phase: '',
+  stage: '',
+  progress: 0,
+  elapsed: 0,
+  error: null,
+  notice: null,
+  engineUsed: null,
+  codecUsed: null,
+  pathUsed: null,                // add this line
+  outW: 0,
+  outH: 0,
+  outBytes: 0,
+  url: null,
+  kind: null,
+  mime: null,
+  frames: 0,
+  totalFrames: 0,
+  uniqueFps: 0,
+});
 
   const [hw, setHw] = useState({ cores: 4, memory: 8, gpu: 'Detecting…', webgpu: false, ep: 'wasm' });
   const [clock, setClock] = useState('');
