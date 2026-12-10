@@ -3,7 +3,6 @@ import fs from 'fs';
 import path from 'path';
 import { COMPRESS } from '../config/constants';
 
-// Balanced timeouts
 const AV1_TIMEOUT_MS = 25 * 60 * 1000;
 const AV1_TIMEOUT_LARGE_MS = 40 * 60 * 1000;
 const AV1_TIMEOUT_HUGE_MS = 50 * 60 * 1000;
@@ -67,14 +66,22 @@ export function decideCompression(opts: {
   isDemo: boolean;
   platform: Platform;
 }): CompressionDecision {
-  const crf = av1CrfFor(opts.sizeMB);
+  let crf = av1CrfFor(opts.sizeMB);
   const preset = av1PresetFor(opts.sizeMB);
+
+  // Web has no restore → milder CRF
+  if (opts.platform === 'web') {
+    crf = Math.max(24, crf - 2);
+  }
+
+  const shouldRestore = opts.platform !== 'web';
+
   return {
     codec: 'av1',
     crf,
     preset,
-    shouldRestore: false,
-    restoreModel: 'none',
+    shouldRestore,
+    restoreModel: shouldRestore ? 'real-web-photo-rgt-s' : 'none',
     scenario: opts.sizeMB >= HUGE_MB ? 8 : opts.sizeMB >= LARGE_MB ? 7 : 6,
   };
 }
@@ -153,7 +160,7 @@ export const compressionService = {
     });
 
     console.log(
-      `[compress] input=${mb.toFixed(1)}MB crf=${decision.crf} preset=${decision.preset} scenario=${decision.scenario}`
+      `[compress] input=${mb.toFixed(1)}MB crf=${decision.crf} preset=${decision.preset} platform=${opts.platform ?? 'web'} restore=${decision.shouldRestore}`
     );
 
     const audio = [
@@ -163,7 +170,6 @@ export const compressionService = {
       '-ar', COMPRESS.audio.rate,
     ];
 
-    // Mild scale only on very large files
     const scale = mb >= 1500
       ? ['-vf', 'scale=min(1280\\,iw):-2']
       : mb >= HUGE_MB
@@ -207,7 +213,6 @@ export const compressionService = {
       console.warn('[compress] AV1 → VP9', e?.message?.slice?.(0, 200));
     }
 
-    // VP9 fallback (still reasonable CRF)
     const vp9Crf = mb >= HUGE_MB ? '32' : mb >= LARGE_MB ? '30' : '28';
     const cpuUsed = mb >= HUGE_MB ? '7' : '6';
 
