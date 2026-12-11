@@ -28,7 +28,7 @@ const HISTORY_KEY = 'rx_studio_history_v4';
 const VIEW_KEY = 'rx_studio_view';
 const PRESET_KEY = 'rx_studio_user_presets';
 const MAX_FILE_BYTES = 2 * 1024 * 1024 * 1024;
-const AUDIO_DECODE_LIMIT = 400 * 1024 * 1024;
+const AUDIO_DECODE_LIMIT = 2 * 1024 * 1024 * 1024; // 2 GB
 
 type Engine = 'neural' | 'dsp';
 type Tier = 'demo' | 'free' | 'premium' | 'desktop';
@@ -37,6 +37,7 @@ type VideoCodec = 'av1' | 'vp9';
 type Resolution = 'source' | 480 | 720 | 1080 | 1440 | 2160;
 type RateMode = 'bitrate' | 'target';
 type ExportMode = 'offline' | 'live';
+type QualityMode = 'speed' | 'balanced' | 'performance';
 
 type Params = {
   model: ModelId; engine: Engine; scale: 1 | 2 | 4;
@@ -49,6 +50,8 @@ type Params = {
   speed: 0.25 | 0.5 | 1 | 1.5 | 2 | 4;
   audio: boolean; monitor: boolean; neuralVideo: boolean;
   exportMode: ExportMode;
+  qualityMode: QualityMode;
+  doRestore: boolean;
 };
 
 type View = { split: number; zoom: number; grid: boolean; checker: boolean; panX: number; panY: number };
@@ -88,6 +91,8 @@ const DEFAULT_PARAMS: Params = {
   resolution: 720, maxSide: 2560, speed: 1,
   audio: true, monitor: false, neuralVideo: false,
   exportMode: 'offline',
+  qualityMode: 'balanced',
+  doRestore: false,
 };
 
 const DEFAULT_VIEW: View = { split: 50, zoom: 1, grid: false, checker: true, panX: 0, panY: 0 };
@@ -199,6 +204,13 @@ function effectiveBitrate(p: Params, span: number) {
   }
   return Math.round(p.bitrate * 1_000_000);
 }
+
+function modeSettings(mode: QualityMode): Partial<Params> {
+  if (mode === 'speed') return { resolution: 720, fps: 24, bitrate: 4, denoise: 8, sharpen: 10, deband: 6 };
+  if (mode === 'performance') return { resolution: 1080, fps: 30, bitrate: 12, denoise: 28, sharpen: 40, deband: 22 };
+  return { resolution: 720, fps: 30, bitrate: 8, denoise: 18, sharpen: 28, deband: 14 };
+}
+
 function webScenarioFor(mb: number, content: string, demo: boolean) {
   if (demo) return { id: 10, codec: 'vp9', crf: 40, preset: 8, restore: 'none' };
   if (content === 'screen') return { id: 9, codec: 'av1', crf: 30, preset: 6, restore: 'none' };
