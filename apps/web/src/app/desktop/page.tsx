@@ -91,7 +91,7 @@ const DEFAULT_PARAMS: Params = {
   resolution: 720, maxSide: 2560, speed: 1,
   audio: true, monitor: false, neuralVideo: false,
   exportMode: 'offline',
-  qualityMode: 'balanced',
+  qualityMode: 'speed',
   doRestore: false,
 };
 
@@ -2687,6 +2687,15 @@ export default function DesktopStudioPage() {
                     ) : null}
                   </div>
                   <button type="button" onClick={exportResult} className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-gradient-to-r from-[#a3e635] to-[#22d3ee] py-2.5 text-[12px] font-semibold text-black transition hover:brightness-110"><IcoDownload size={13} /> Download {job.kind === 'video' ? 'WebM' : 'result'}</button>
+                  {job.kind === 'video' && params.qualityMode === 'speed' ? (
+                    <button
+                      type="button"
+                      onClick={() => { patch({ qualityMode: 'performance', ...modeSettings('performance'), doRestore: true }); sfx.select(); }}
+                      className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#c084fc]/50 bg-[#c084fc]/15 py-2 text-[11px] font-medium text-[#d8b4fe]"
+                    >
+                      Enhance further
+                    </button>
+                  ) : null}
                 </div>
               ) : busy ? (
                 <div className="space-y-2">
