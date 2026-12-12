@@ -27,8 +27,8 @@ const PARAMS_KEY = 'rx_studio_params_v4';
 const HISTORY_KEY = 'rx_studio_history_v4';
 const VIEW_KEY = 'rx_studio_view';
 const PRESET_KEY = 'rx_studio_user_presets';
-const MAX_FILE_BYTES = 2 * 1024 * 1024 * 1024;
-const AUDIO_DECODE_LIMIT = 2 * 1024 * 1024 * 1024; // 2 GB
+const MAX_FILE_BYTES = 8 * 1024 * 1024 * 1024;
+const AUDIO_DECODE_LIMIT = 8 * 1024 * 1024 * 1024;
 
 type Engine = 'neural' | 'dsp';
 type Tier = 'demo' | 'free' | 'premium' | 'desktop';
@@ -1191,7 +1191,7 @@ export default function DesktopStudioPage() {
     const isVideo = f.type.startsWith('video/') || /\.(mp4|webm|mov|mkv|m4v|avi|ts)$/i.test(f.name);
     const isImage = f.type.startsWith('image/') || /\.(png|jpe?g|webp|avif|gif|bmp|tiff?)$/i.test(f.name);
     if (!isVideo && !isImage) { toast('Unsupported file. Drop a video or an image.', 'warn'); sfx.fail(); return; }
-    if (f.size > MAX_FILE_BYTES) { toast('File exceeds the 2 GB Studio budget.', 'warn'); sfx.fail(); return; }
+    if (f.size > MAX_FILE_BYTES) { toast('File is very large. Local processing may be slow.', 'warn'); sfx.fail(); return; }
 
     abortRef.current = true;
     try { recorderRef.current?.stop(); } catch { /* ignore */ }
@@ -2585,6 +2585,55 @@ export default function DesktopStudioPage() {
               <div className="space-y-2">
                 <pre className="rx-scroll max-h-28 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-white/[.07] bg-[#0f0b09] p-2.5 font-mono text-[10px] leading-relaxed text-[#bef264]">{ffmpegCommand}</pre>
                 <button type="button" onClick={() => void copyChain()} className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#a3e635]/35 bg-[#a3e635]/[.08] py-2 text-[11px] font-medium text-[#bef264] transition hover:bg-[#a3e635]/16"><IcoCopy size={12} /> Copy command</button>
+              </div>
+            </Panel>
+
+            
+            <Panel title="Quality mode" icon={<IcoBolt size={13} />}>
+              <div className="space-y-2">
+                <Segmented
+                  value={params.qualityMode}
+                  accent="#22d3ee"
+                  options={[
+                    { v: 'speed' as const, l: 'Speed' },
+                    { v: 'balanced' as const, l: 'Balanced' },
+                    { v: 'performance' as const, l: 'Performance' },
+                  ]}
+                  onChange={(v) => { patch({ qualityMode: v, ...modeSettings(v) }); sfx.tick(); }}
+                />
+                <p className="text-[10px] leading-snug text-[#6d5a4e]">
+                  Speed = faster encode. Balanced = default. Performance = higher resolution and stronger filters.
+                </p>
+              </div>
+            </Panel>
+
+            <Panel title="Process" icon={<IcoSpark size={13} />}>
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() => { patch({ doRestore: false }); sfx.select(); }}
+                  className={`flex w-full items-center justify-center gap-1.5 rounded-lg border py-2 text-[11px] font-medium ${
+                    !params.doRestore
+                      ? 'border-[#a3e635]/50 bg-[#a3e635]/15 text-[#bef264]'
+                      : 'border-white/10 text-[#c9b3a3]'
+                  }`}
+                >
+                  Compress only
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { patch({ doRestore: true }); sfx.select(); }}
+                  className={`flex w-full items-center justify-center gap-1.5 rounded-lg border py-2 text-[11px] font-medium ${
+                    params.doRestore
+                      ? 'border-[#c084fc]/50 bg-[#c084fc]/15 text-[#d8b4fe]'
+                      : 'border-white/10 text-[#c9b3a3]'
+                  }`}
+                >
+                  Compress + restore
+                </button>
+                <p className="text-[10px] leading-snug text-[#6d5a4e]">
+                  Start with compress only. If the result is not sharp enough, switch to restore and re-export.
+                </p>
               </div>
             </Panel>
 

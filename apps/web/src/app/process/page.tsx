@@ -1,4 +1,4 @@
-//process
+//apps/web/src/app/process
 
 'use client';
 
@@ -105,6 +105,7 @@ export default function ProcessPage() {
     setLiveProgress(0);
     try {
       sessionStorage.removeItem(ACTIVE_JOB_KEY);
+      localStorage.removeItem(ACTIVE_JOB_KEY);
     } catch {
       /* ignore */
     }
@@ -125,6 +126,7 @@ export default function ProcessPage() {
         setLiveProgress(j.progress || 0);
         try {
           sessionStorage.setItem(ACTIVE_JOB_KEY, jobId);
+          localStorage.setItem(ACTIVE_JOB_KEY, jobId);
         } catch {
           /* ignore */
         }
@@ -151,6 +153,7 @@ export default function ProcessPage() {
           setError(j.error || j.status);
           try {
             sessionStorage.removeItem(ACTIVE_JOB_KEY);
+            localStorage.removeItem(ACTIVE_JOB_KEY);
           } catch {
             /* ignore */
           }
@@ -165,16 +168,30 @@ export default function ProcessPage() {
     [handleUploadComplete]
   );
 
+  // Resume watching when the tab becomes visible again
+  useEffect(() => {
+    if (!watchingJobId) return;
+    const onVis = () => {
+      if (document.visibilityState === 'visible') {
+        pollJob(watchingJobId);
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, [watchingJobId, pollJob]);
+
   useEffect(() => {
     if (job || loading) return;
     const fromQuery = searchParams.get('jobId');
-    let fromSession: string | null = null;
+    let fromStore: string | null = null;
     try {
-      fromSession = sessionStorage.getItem(ACTIVE_JOB_KEY);
+      fromStore =
+        localStorage.getItem(ACTIVE_JOB_KEY) ||
+        sessionStorage.getItem(ACTIVE_JOB_KEY);
     } catch {
       /* ignore */
     }
-    const id = fromQuery || fromSession;
+    const id = fromQuery || fromStore;
     if (id) {
       setWatchingJobId(id);
       pollJob(id);
