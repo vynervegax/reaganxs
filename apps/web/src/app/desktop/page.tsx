@@ -206,9 +206,13 @@ function effectiveBitrate(p: Params, span: number) {
 }
 
 function modeSettings(mode: QualityMode): Partial<Params> {
-  if (mode === 'speed') return { resolution: 720, fps: 24, bitrate: 4, denoise: 8, sharpen: 10, deband: 6 };
+  if (mode === 'speed') return { resolution: 720, fps: 24, bitrate: 4, denoise: 0, sharpen: 0, deband: 4, grain: 0, contrast: 0, saturation: 0 };
   if (mode === 'performance') return { resolution: 1080, fps: 30, bitrate: 12, denoise: 28, sharpen: 40, deband: 22 };
-  return { resolution: 720, fps: 30, bitrate: 8, denoise: 18, sharpen: 28, deband: 14 };
+  return { resolution: 720, fps: 30, bitrate: 8, denoise: 12, sharpen: 18, deband: 10, grain: 0 };
+}
+
+function needsChain(p: Params): boolean {
+  return p.denoise > 0 || p.deband > 0 || p.sharpen > 0 || p.grain > 0 || p.contrast !== 0 || p.saturation !== 0;
 }
 
 function webScenarioFor(mb: number, content: string, demo: boolean) {

@@ -679,7 +679,7 @@ export const videoWorker = new Worker<VideoJobData>(
       throw error;
     }
   },
-  { connection, concurrency: 1 }
+  { connection, concurrency: 1, lockDuration: 10 * 60 * 1000, lockRenewTime: 2 * 60 * 1000 }
 );
 
 videoWorker.on('failed', (job, err) => {

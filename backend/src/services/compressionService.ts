@@ -3,12 +3,12 @@ import fs from 'fs';
 import path from 'path';
 import { COMPRESS } from '../config/constants';
 
-const AV1_TIMEOUT_MS = 25 * 60 * 1000;
-const AV1_TIMEOUT_LARGE_MS = 40 * 60 * 1000;
-const AV1_TIMEOUT_HUGE_MS = 50 * 60 * 1000;
+const AV1_TIMEOUT_MS = 60 * 60 * 1000;
+const AV1_TIMEOUT_LARGE_MS = 90 * 60 * 1000;
+const AV1_TIMEOUT_HUGE_MS = 150 * 60 * 1000;
 const VP9_TIMEOUT_MS = 10 * 60 * 1000;
-const VP9_TIMEOUT_LARGE_MS = 15 * 60 * 1000;
-const VP9_TIMEOUT_HUGE_MS = 40 * 60 * 1000;
+const VP9_TIMEOUT_LARGE_MS = 90 * 60 * 1000;
+const VP9_TIMEOUT_HUGE_MS = 150 * 60 * 1000;
 
 const LARGE_MB = 500;
 const HUGE_MB = 1000;
