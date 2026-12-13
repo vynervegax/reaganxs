@@ -2615,7 +2615,7 @@ export default function DesktopStudioPage() {
               <div className="space-y-2">
                 <button
                   type="button"
-                  onClick={() => { patch({ doRestore: false }); sfx.select(); }}
+                  onClick={() => { patch({ doRestore: false, qualityMode: 'speed', ...modeSettings('speed') }); sfx.select(); }}
                   className={`flex w-full items-center justify-center gap-1.5 rounded-lg border py-2 text-[11px] font-medium ${
                     !params.doRestore
                       ? 'border-[#a3e635]/50 bg-[#a3e635]/15 text-[#bef264]'
@@ -2626,17 +2626,17 @@ export default function DesktopStudioPage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => { patch({ doRestore: true }); sfx.select(); }}
+                  onClick={() => { patch({ doRestore: true, qualityMode: 'balanced', ...modeSettings('balanced') }); sfx.select(); }}
                   className={`flex w-full items-center justify-center gap-1.5 rounded-lg border py-2 text-[11px] font-medium ${
                     params.doRestore
                       ? 'border-[#c084fc]/50 bg-[#c084fc]/15 text-[#d8b4fe]'
                       : 'border-white/10 text-[#c9b3a3]'
                   }`}
                 >
-                  Compress + restore
+                  Restore only
                 </button>
                 <p className="text-[10px] leading-snug text-[#6d5a4e]">
-                  Start with compress only. If the result is not sharp enough, switch to restore and re-export.
+                  Compress only is the fast default (matches web). Restore only applies enhancement without the heavy compress pass. Use presets or sliders for more control.
                 </p>
               </div>
             </Panel>
@@ -2693,7 +2693,7 @@ export default function DesktopStudioPage() {
                       onClick={() => { patch({ qualityMode: 'performance', ...modeSettings('performance'), doRestore: true }); sfx.select(); }}
                       className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#c084fc]/50 bg-[#c084fc]/15 py-2 text-[11px] font-medium text-[#d8b4fe]"
                     >
-                      Enhance further
+                      Enhance further (Performance)
                     </button>
                   ) : null}
                 </div>
