@@ -2052,9 +2052,6 @@ export default function DesktopStudioPage() {
     return parts.filter(Boolean).join(',') || 'null';
   }, [params, source]);
 
-  
-    sfx.tick(); toast('Parameters randomised.', 'info');
-  }, [patch, sfx, toast]);
 
   const resetParams = useCallback(() => {
     setParams((p) => ({ ...DEFAULT_PARAMS, model: p.model, codec: p.codec, resolution: p.resolution, maxSide: p.maxSide, exportMode: p.exportMode }));
