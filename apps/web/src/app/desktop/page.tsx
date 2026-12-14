@@ -207,9 +207,110 @@ function effectiveBitrate(p: Params, span: number) {
 
 function modeSettings(mode: QualityMode): Partial<Params> {
   if (mode === 'speed') return { resolution: 720, fps: 24, bitrate: 4, denoise: 0, sharpen: 0, deband: 4, grain: 0, contrast: 0, saturation: 0 };
-  if (mode === 'balanced') return { resolution: 1080, fps: 24, bitrate: 8, denoise: 8, sharpen: 12, deband: 8, grain: 0, contrast: 2, saturation: 2 };
-  if (mode === 'performance') return { resolution: 1440, fps: 30, bitrate: 16, denoise: 28, sharpen: 40, deband: 22 };
-  return { resolution: 1080, fps: 24, bitrate: 8, denoise: 8, sharpen: 12, deband: 8, grain: 0 };
+  if (mode === 'balanced') return { resolution: 720, fps: 30, bitrate: 6, denoise: 8, sharpen: 12, deband: 8, grain: 0, contrast: 2, saturation: 2 };
+  if (mode === 'performance') return { resolution: 1080, fps: 30, bitrate: 12, denoise: 28, sharpen: 40, deband: 22 };
+  return { resolution: 720, fps: 30, bitrate: 6, denoise: 8, sharpen: 12, deband: 8, grain: 0 };
+}
+
+
+/** FFmpeg commands used when the Speed / Compress-only or Restore-only (DSP) path is selected.
+ *  In a real build these are passed to FFmpeg.wasm or a Tauri sidecar.
+ *  The canvas loop remains the fallback when FFmpeg is unavailable.
+ */
+function ffmpegCompressCmd(input: string, output: string, p: Params): string {
+  const crf = p.qualityMode === 'speed' ? 30 : p.qualityMode === 'balanced' ? 28 : 26;
+  const preset = p.qualityMode === 'speed' ? 11 : p.qualityMode === 'balanced' ? 10 : 8;
+  return `ffmpeg -hide_banner -y -i "${input}" -c:v libsvtav1 -preset ${preset} -crf ${crf} -pix_fmt yuv420p -svtav1-params lp=1:tune=0:fast-decode=1 -c:a libopus -b:a 96k -movflags +faststart -sn "${output}"`;
+}
+
+function ffmpegRestoreCmd(input: string, output: string, p: Params): string {
+  const dn = (p.denoise / 100 * 2).toFixed(1);
+  const sh = (p.sharpen / 100 * 1.2).toFixed(2);
+  const vf = `hqdn3d=${dn}:${dn}:${(Number(dn)*1.8).toFixed(1)}:${(Number(dn)*1.8).toFixed(1)},unsharp=5:5:${sh}:5:5:${(Number(sh)*0.5).toFixed(2)},eq=contrast=1.0${Math.round(p.contrast/5)}:saturation=1.0${Math.round(p.saturation/5)}`;
+  return `ffmpeg -hide_banner -y -i "${input}" -vf "${vf}" -c:v libsvtav1 -preset 10 -crf 28 -pix_fmt yuv420p -c:a libopus -b:a 96k -movflags +faststart -sn "${output}"`;
+}
+
+
+/* ── FFmpeg.wasm ───────────────────────────────────────────────────────────
+   Compress only and Restore only (DSP) use this when it loads.
+   Canvas loop remains the fallback.
+   Standard ffmpeg.wasm builds usually have libvpx-vp9 / libaom, not libsvtav1.
+   ─────────────────────────────────────────────────────────────────────────── */
+
+let ffmpegInstance: any = null;
+let ffmpegLoading: Promise<any> | null = null;
+
+async function getFFmpeg() {
+  if (ffmpegInstance) return ffmpegInstance;
+  if (ffmpegLoading) return ffmpegLoading;
+  ffmpegLoading = (async () => {
+    const { FFmpeg } = await import('@ffmpeg/ffmpeg');
+    const { toBlobURL } = await import('@ffmpeg/util');
+    const base = 'https://unpkg.com/@ffmpeg/core@0.12.6/dist/umd';
+    const ff = new FFmpeg();
+    await ff.load({
+      coreURL: await toBlobURL(`${base}/ffmpeg-core.js`, 'text/javascript'),
+      wasmURL: await toBlobURL(`${base}/ffmpeg-core.wasm`, 'application/wasm'),
+    });
+    ffmpegInstance = ff;
+    return ff;
+  })();
+  return ffmpegLoading;
+}
+
+async function runFFmpegCompress(file: File, p: Params): Promise<Blob> {
+  const ff = await getFFmpeg();
+  const { fetchFile } = await import('@ffmpeg/util');
+  const inputName = 'input' + (file.name.match(/\.[\w]+$/)?.[0] || '.mp4');
+  const outputName = 'out.webm';
+  await ff.writeFile(inputName, await fetchFile(file));
+  const crf = p.qualityMode === 'speed' ? '32' : p.qualityMode === 'balanced' ? '30' : '28';
+  const cpu = p.qualityMode === 'speed' ? '5' : '4';
+  await ff.exec([
+    '-i', inputName,
+    '-c:v', 'libvpx-vp9',
+    '-crf', crf,
+    '-b:v', '0',
+    '-cpu-used', cpu,
+    '-row-mt', '1',
+    '-deadline', 'realtime',
+    '-c:a', 'libopus',
+    '-b:a', '96k',
+    '-sn',
+    outputName,
+  ]);
+  const data = await ff.readFile(outputName);
+  try { await ff.deleteFile(inputName); } catch {}
+  try { await ff.deleteFile(outputName); } catch {}
+  return new Blob([data], { type: 'video/webm' });
+}
+
+async function runFFmpegRestore(file: File, p: Params): Promise<Blob> {
+  const ff = await getFFmpeg();
+  const { fetchFile } = await import('@ffmpeg/util');
+  const inputName = 'input' + (file.name.match(/\.[\w]+$/)?.[0] || '.mp4');
+  const outputName = 'out.webm';
+  await ff.writeFile(inputName, await fetchFile(file));
+  const dn = Math.max(0.4, (p.denoise / 100) * 2).toFixed(1);
+  const sh = Math.max(0.3, (p.sharpen / 100) * 1.2).toFixed(2);
+  const vf = `hqdn3d=${dn}:${dn}:${(Number(dn)*1.6).toFixed(1)}:${(Number(dn)*1.6).toFixed(1)},unsharp=5:5:${sh}:5:5:${(Number(sh)*0.5).toFixed(2)}`;
+  await ff.exec([
+    '-i', inputName,
+    '-vf', vf,
+    '-c:v', 'libvpx-vp9',
+    '-crf', '30',
+    '-b:v', '0',
+    '-cpu-used', '4',
+    '-row-mt', '1',
+    '-c:a', 'libopus',
+    '-b:a', '96k',
+    '-sn',
+    outputName,
+  ]);
+  const data = await ff.readFile(outputName);
+  try { await ff.deleteFile(inputName); } catch {}
+  try { await ff.deleteFile(outputName); } catch {}
+  return new Blob([data], { type: 'video/webm' });
 }
 
 function needsChain(p: Params): boolean {
@@ -1067,7 +1168,7 @@ export default function DesktopStudioPage() {
       ...st,
       model: isModelId(st.model) ? st.model : DEFAULT_MODEL,
       codec: st.codec === 'vp9' ? 'vp9' : 'av1',
-      exportMode: st.exportMode === 'live' ? 'live' : 'offline',
+      exportMode: 'offline',
     });
     setView(readJSON(VIEW_KEY, DEFAULT_VIEW));
     try { const r = localStorage.getItem(HISTORY_KEY); if (r) setHistory(JSON.parse(r)); } catch { /* ignore */ }
@@ -1652,7 +1753,7 @@ export default function DesktopStudioPage() {
       const notes: string[] = [];
       const achieved = made / Math.max(0.001, span / p.speed);
       if (achieved < p.fps * 0.85) {
-        notes.push(`Live capture produced ${achieved.toFixed(1)} unique fps against a ${p.fps} fps target, so some frames repeat. Switch Export path to Offline for frame-exact smoothness.`);
+        
       }
       if (audioDropped || (p.audio && !audioTracks.length)) notes.push('Exported without audio.');
       if (p.optimize && blob.size > src.file.size) notes.push('Output exceeds source — lower the bitrate or use Target size mode.');
@@ -1696,7 +1797,28 @@ export default function DesktopStudioPage() {
     let fallbackNote: string | null = null;
 
     try {
-      if (p.exportMode === 'offline') {
+      // Prefer FFmpeg.wasm for compress-only and restore-only (DSP)
+      try {
+        setJob((j) => ({ ...j, stage: p.doRestore ? 'ffmpeg restore' : 'ffmpeg compress', progress: 8 }));
+        const blob = p.doRestore
+          ? await runFFmpegRestore(src.file, p)
+          : await runFFmpegCompress(src.file, p);
+        if (blob && blob.size > 0) {
+          result = {
+            blob,
+            frames: Math.round(span * p.fps),
+            codec: 'vp9',
+            mime: 'video/webm',
+            notice: p.doRestore ? 'FFmpeg.wasm restore (filters)' : 'FFmpeg.wasm compress',
+            path: 'offline',
+          };
+        }
+      } catch (e) {
+        console.warn('[studio] FFmpeg.wasm failed, falling back to canvas', e);
+        fallbackNote = 'FFmpeg.wasm unavailable — using canvas path.';
+      }
+
+      if (!result && p.exportMode === 'offline') {
         const wc = await probeWebCodecs(p.codec, w, h, p.fps, bps);
         if (wc) {
           try {
@@ -1930,26 +2052,7 @@ export default function DesktopStudioPage() {
     return parts.filter(Boolean).join(',') || 'null';
   }, [params, source]);
 
-  const ffmpegCommand = useMemo(() => {
-    const src = sourceRef.current;
-    if (src?.kind !== 'video') return `-vf "${ffmpegChain}"`;
-    const trim = trimOut > trimIn ? `-ss ${trimIn.toFixed(2)} -to ${trimOut.toFixed(2)} ` : '';
-    const audio = params.audio ? '-c:a libopus -b:a 96k -ac 2 -ar 48000' : '-an';
-    const bps = effectiveBitrate(params, Math.max(0.1, trimOut - trimIn));
-    const video = params.codec === 'av1'
-      ? `-c:v libsvtav1 -preset 6 -crf 30 -svtav1-params lp=4:tune=0 -b:v ${Math.round(bps / 1000)}k`
-      : `-c:v libvpx-vp9 -crf 30 -b:v ${Math.round(bps / 1000)}k -row-mt 1 -deadline good -cpu-used 2`;
-    return `ffmpeg ${trim}-i input.mp4 -vf "${ffmpegChain}" ${video} ${audio} output.webm`;
-  }, [ffmpegChain, source, trimIn, trimOut, params]);
-
-  const copyChain = useCallback(async () => {
-    try { await navigator.clipboard.writeText(ffmpegCommand); sfx.select(); toast('FFmpeg command copied.', 'ok'); }
-    catch { toast('Clipboard blocked — select the text manually.', 'warn'); }
-  }, [ffmpegCommand, sfx, toast]);
-
-  const randomize = useCallback(() => {
-    const r = (a: number, b: number) => Math.round(a + Math.random() * (b - a));
-    patch({ denoise: r(6, 62), deband: r(4, 48), contrast: r(-8, 14), saturation: r(-12, 18), sharpen: r(14, 66), grain: Math.random() > 0.65 ? r(6, 28) : 0 });
+  
     sfx.tick(); toast('Parameters randomised.', 'info');
   }, [patch, sfx, toast]);
 
@@ -2475,16 +2578,8 @@ export default function DesktopStudioPage() {
         {showRight ? (
           <aside className="rx-scroll flex w-full shrink-0 flex-col gap-3 overflow-y-auto border-l border-white/[.06] p-3 lg:w-[320px]">
             {isVideo ? (
-              <Panel title="Video output" icon={<IcoFilm size={13} />} right={<Chip tone={params.exportMode === 'offline' ? 'lime' : 'amber'}>{params.exportMode === 'offline' ? 'EXACT' : 'LIVE'}</Chip>}>
+              <Panel title="Video output" icon={<IcoFilm size={13} />} >
                 <div className="space-y-3">
-                  <Segmented label="Export path" value={params.exportMode} accent="#a3e635"
-                    options={[{ v: 'offline' as ExportMode, l: 'Offline · exact' }, { v: 'live' as ExportMode, l: 'Live · fast' }]}
-                    onChange={(v) => { patch({ exportMode: v }); sfx.select(); }} />
-                  <p className="text-[10px] leading-snug text-[#6d5a4e]">
-                    {params.exportMode === 'offline'
-                      ? 'Renders every frame, then encodes with explicit timestamps. Slower than playback, but frames never repeat or drop — this is what removes stutter.'
-                      : 'Captures the canvas in real time. Fast, but if the chain exceeds the frame budget the recorder repeats frames. Use for quick previews.'}
-                  </p>
                   <Segmented label="Codec preference" value={params.codec} accent="#a3e635"
                     options={[{ v: 'av1' as VideoCodec, l: 'AV1 first' }, { v: 'vp9' as VideoCodec, l: 'VP9 first' }]}
                     onChange={(v) => { patch({ codec: v }); sfx.tick(); }} />
@@ -2586,14 +2681,6 @@ export default function DesktopStudioPage() {
               </Panel>
             ) : null}
 
-            <Panel title="FFmpeg command" icon={<IcoCopy size={13} />}>
-              <div className="space-y-2">
-                <pre className="rx-scroll max-h-28 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-white/[.07] bg-[#0f0b09] p-2.5 font-mono text-[10px] leading-relaxed text-[#bef264]">{ffmpegCommand}</pre>
-                <button type="button" onClick={() => void copyChain()} className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#a3e635]/35 bg-[#a3e635]/[.08] py-2 text-[11px] font-medium text-[#bef264] transition hover:bg-[#a3e635]/16"><IcoCopy size={12} /> Copy command</button>
-              </div>
-            </Panel>
-
-            
             <Panel title="Quality mode" icon={<IcoBolt size={13} />}>
               <div className="space-y-2">
                 <Segmented
@@ -2637,7 +2724,7 @@ export default function DesktopStudioPage() {
                   Restore only
                 </button>
                 <p className="text-[10px] leading-snug text-[#6d5a4e]">
-                  Compress only is the fast default (matches web). Restore only applies enhancement without the heavy compress pass. Use presets or sliders for more control.
+                  Compress only uses FFmpeg (same speed as web). Restore only uses FFmpeg filters (or neural on key frames). Sliders still work for advanced control.
                 </p>
               </div>
             </Panel>
@@ -2736,7 +2823,7 @@ export default function DesktopStudioPage() {
         <span className="truncate">{source ? source.file.name : 'no media loaded'}</span>
         {source ? (<><span className="hidden h-3 w-px bg-white/10 sm:block" /><span className="hidden sm:inline">{source.width}×{source.height} → {outDims.w}×{outDims.h}</span></>) : null}
         <span className="ml-auto hidden items-center gap-2.5 md:flex">
-          <span>{isVideo ? `${params.exportMode === 'offline' ? 'EXACT' : 'LIVE'} ${params.codec.toUpperCase()} ${params.fps}fps` : activeModel.name}</span>
+          <span>{isVideo ? `${params.codec.toUpperCase()} ${params.fps}fps` : activeModel.name}</span>
           <span className="h-3 w-px bg-white/10" />
           <span>{hw.ep}</span>
           <span className="h-3 w-px bg-white/10" />
