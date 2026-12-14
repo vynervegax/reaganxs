@@ -2053,6 +2053,19 @@ export default function DesktopStudioPage() {
   }, [params, source]);
 
 
+  const randomize = useCallback(() => {
+    setParams((p) => ({
+      ...p,
+      denoise: Math.round(Math.random() * 60),
+      deband: Math.round(Math.random() * 40),
+      contrast: Math.round((Math.random() - 0.5) * 40),
+      saturation: Math.round((Math.random() - 0.5) * 40),
+      sharpen: Math.round(Math.random() * 50),
+      grain: Math.round(Math.random() * 30),
+    }));
+    sfx.tick(); toast('Parameters randomised.', 'info');
+  }, [sfx, toast]);
+
   const resetParams = useCallback(() => {
     setParams((p) => ({ ...DEFAULT_PARAMS, model: p.model, codec: p.codec, resolution: p.resolution, maxSide: p.maxSide, exportMode: p.exportMode }));
     sfx.tick(); toast('Chain reset to defaults.', 'info');
