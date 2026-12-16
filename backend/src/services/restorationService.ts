@@ -29,10 +29,18 @@ export interface RestorationPlan {
   reason: string;
 }
 
+function shaderForContent(content: string): string {
+  if (content === 'anime' || content === 'screen') return 'fsr-easu-rcas';
+  if (content === 'noisy' || content === 'old') return 'ewa-robidoux';
+  return 'ewa-jinc';
+}
+
 export function planRestoration(
   decision: CompressionDecision,
   actualSavingsPercent: number,
-  platform: Platform
+  platform: Platform,
+  content: string = 'video',
+  userMethod?: string
 ): RestorationPlan {
   if (!decision.shouldRestore) {
     return {
@@ -62,10 +70,19 @@ export function planRestoration(
     };
   }
 
+  // Explicit user choice (Studio)
+  if (userMethod === 'fsr') return { shouldRestore: true, model: 'fsr-easu-rcas' as any, reason: 'user-fsr' };
+  if (userMethod === 'jinc') return { shouldRestore: true, model: 'ewa-jinc' as any, reason: 'user-jinc' };
+  if (userMethod === 'robidoux') return { shouldRestore: true, model: 'ewa-robidoux' as any, reason: 'user-robidoux' };
+  if (userMethod === 'esrgan') return { shouldRestore: true, model: 'real-esrgan' as any, reason: 'user-esrgan-placeholder' };
+  if (userMethod === 'cugan') return { shouldRestore: true, model: 'cugan' as any, reason: 'user-cugan-placeholder' };
+
+  // Default shader by content; existing neural models still available via decision.restoreModel
+  const shader = shaderForContent(content);
   return {
     shouldRestore: true,
-    model: decision.restoreModel,
-    reason: `scenario-${decision.scenario}-${platform}-${decision.restoreModel}`,
+    model: (decision.restoreModel || shader) as any,
+    reason: `scenario-${decision.scenario}-${platform}-${shader}`,
   };
 }
 
@@ -78,6 +95,11 @@ const MODEL_ALIASES: Record<string, string> = {
   dat2: 'dat2',
   'atd-webphoto': 'dat2',
   'atd-srx4': 'dat2',
+  'fsr-easu-rcas': 'fsr-easu-rcas',
+  'ewa-jinc': 'ewa-jinc',
+  'ewa-robidoux': 'ewa-robidoux',
+  'real-esrgan': 'real-esrgan',
+  cugan: 'cugan',
 };
 
 function resolveModelId(modelId: string): string {
@@ -299,8 +321,17 @@ export const restorationService = {
     const stem = path.basename(inputPath, path.extname(inputPath));
     const outPath = path.join(dir, `${stem}_restored_${model.replace(/[^\w.-]+/g, '_')}.mp4`);
 
+    const shaderOrPlaceholder = [
+      'fsr-easu-rcas', 'ewa-jinc', 'ewa-robidoux', 'real-esrgan', 'cugan', 'none'
+    ].includes(model);
+
     try {
-      await this.runModelWorker(inputPath, outPath, model, opts);
+      if (shaderOrPlaceholder) {
+        // Shaders run client-side; backend uses the existing ffmpeg enhance path
+        await this.ffmpegEnhance(inputPath, outPath, opts);
+      } else {
+        await this.runModelWorker(inputPath, outPath, model, opts);
+      }
     } catch (e: any) {
       console.warn('[restore] worker failed → ffmpeg enhance:', e?.message);
       await this.ffmpegEnhance(inputPath, outPath, opts);

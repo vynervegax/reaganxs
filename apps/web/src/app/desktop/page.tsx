@@ -52,6 +52,7 @@ type Params = {
   exportMode: ExportMode;
   qualityMode: QualityMode;
   doRestore: boolean;
+  restoreMethod: 'fsr' | 'jinc' | 'robidoux' | 'esrgan' | 'cugan';
 };
 
 type View = { split: number; zoom: number; grid: boolean; checker: boolean; panX: number; panY: number };
@@ -93,6 +94,7 @@ const DEFAULT_PARAMS: Params = {
   exportMode: 'offline',
   qualityMode: 'speed',
   doRestore: false,
+  restoreMethod: 'jinc',
 };
 
 const DEFAULT_VIEW: View = { split: 50, zoom: 1, grid: false, checker: true, panX: 0, panY: 0 };
@@ -311,6 +313,13 @@ async function runFFmpegRestore(file: File, p: Params): Promise<Blob> {
   try { await ff.deleteFile(inputName); } catch {}
   try { await ff.deleteFile(outputName); } catch {}
   return new Blob([data], { type: 'video/webm' });
+}
+
+
+function defaultRestore(content: string): Params['restoreMethod'] {
+  if (content === 'anime' || content === 'screen') return 'fsr';
+  if (content === 'noisy' || content === 'old') return 'robidoux';
+  return 'jinc';
 }
 
 function needsChain(p: Params): boolean {
@@ -2734,7 +2743,24 @@ export default function DesktopStudioPage() {
                   Restore only
                 </button>
                 <p className="text-[10px] leading-snug text-[#6d5a4e]">
-                  Compress only uses FFmpeg (same speed as web). Restore only uses FFmpeg filters (or neural on key frames). Sliders still work for advanced control.
+                  Compress only uses FFmpeg. Restore only applies a shader/filter by content type.
+                </p>
+                {params.doRestore ? (
+                  <Segmented
+                    value={params.restoreMethod}
+                    accent="#c084fc"
+                    options={[
+                      { v: 'jinc' as const, l: 'Jinc' },
+                      { v: 'robidoux' as const, l: 'Robidoux' },
+                      { v: 'fsr' as const, l: 'FSR' },
+                      { v: 'esrgan' as const, l: 'ESRGAN' },
+                      { v: 'cugan' as const, l: 'CUGAN' },
+                    ]}
+                    onChange={(v) => { patch({ restoreMethod: v }); sfx.select(); }}
+                  />
+                ) : null}
+                <p className="text-[10px] leading-snug text-[#6d5a4e]">
+                  Jinc = clean live-action. Robidoux = noisy/old. FSR = anime/line. ESRGAN and CUGAN are placeholders.
                 </p>
               </div>
             </Panel>
