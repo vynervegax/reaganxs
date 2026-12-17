@@ -2,7 +2,13 @@ import { Router } from 'express';
 import { optionalAuthenticate } from '../middleware/auth';
 import { r2Service } from '../services/r2Service';
 import { ProcessingJob } from '../models/ProcessingJob';
-import { videoQueue, normalizeScenarioContext } from '../queue/videoQueue';
+import {
+  videoQueue,
+  normalizePlatform,
+  normalizeDevice,
+  normalizeNetwork,
+  normalizeContent,
+} from '../queue/videoQueue';
 import { sanitizeFilename } from '../utils/sanitizer';
 import type { UserTier } from '../config/tiers';
 import path from 'path';
@@ -19,7 +25,6 @@ router.post('/presign', optionalAuthenticate, async (req, res) => {
     if (!filename) {
       return res.status(400).json({ success: false, message: 'filename required' });
     }
-
     if (!isMimeAllowed(contentType, filename)) {
       return res.status(415).json({
         success: false,
@@ -40,7 +45,10 @@ router.post('/presign', optionalAuthenticate, async (req, res) => {
     });
   } catch (err: any) {
     console.error('[presign]', err);
-    return res.status(500).json({ success: false, message: err.message || 'Presign failed' });
+    return res.status(500).json({
+      success: false,
+      message: err.message || 'Presign failed',
+    });
   }
 });
 
@@ -58,11 +66,11 @@ router.post('/complete', optionalAuthenticate, async (req, res) => {
       mimeType,
       mediaKind: bodyKind,
       forceVp9: bodyForceVp9,
-      // ---- scenario inputs ----
-      network,
-      device,
-      content,
-      platform,
+      platform: bodyPlatform,
+      content: bodyContent,
+      restoreMethod: bodyRestoreMethod,
+      network: bodyNetwork,
+      device: bodyDevice,
     } = req.body;
 
     if (!key || !originalFilename || !originalSize) {
@@ -71,12 +79,8 @@ router.post('/complete', optionalAuthenticate, async (req, res) => {
         message: 'key, originalFilename and originalSize are required',
       });
     }
-
     if (!isMimeAllowed(mimeType, originalFilename)) {
-      return res.status(415).json({
-        success: false,
-        message: 'Unsupported media type.',
-      });
+      return res.status(415).json({ success: false, message: 'Unsupported media type.' });
     }
 
     const user = (req as any).user as
@@ -87,14 +91,12 @@ router.post('/complete', optionalAuthenticate, async (req, res) => {
     const userId = user?.id || user?._id || null;
     const forceVp9 = bodyForceVp9 === true || bodyForceVp9 === 'true';
 
-    const scenario = normalizeScenarioContext({
-      network,
-      device,
-      content,
-      platform,
-      deviceProfile,
-      forceVp9,
-    });
+    // Absent platform ⇒ 'web' ⇒ compression only.
+    const platform = normalizePlatform(bodyPlatform);
+    const content = normalizeContent(bodyContent);
+    const device = normalizeDevice(bodyDevice, deviceProfile);
+    const network = normalizeNetwork(bodyNetwork, forceVp9);
+    const restoreMethod = bodyRestoreMethod ? String(bodyRestoreMethod) : undefined;
 
     const mediaKind: MediaKind =
       (bodyKind as MediaKind) || resolveMediaKind(mimeType, originalFilename);
@@ -110,10 +112,9 @@ router.post('/complete', optionalAuthenticate, async (req, res) => {
       tier,
       r2Key: key,
       forceVp9,
-      network: scenario.network,
-      device: scenario.device,
-      content: scenario.content ?? null,
-      platform: scenario.platform,
+      platform,
+      content: content ?? null,
+      restoreMethod: restoreMethod ?? null,
     });
 
     const localPath = path.join(
@@ -121,7 +122,6 @@ router.post('/complete', optionalAuthenticate, async (req, res) => {
       `${Date.now()}-${sanitizeFilename(originalFilename)}`
     );
     fs.mkdirSync(UPLOAD_TEMP_DIR, { recursive: true });
-
     await r2Service.downloadToLocal(key, localPath);
 
     await videoQueue.add(
@@ -142,7 +142,11 @@ router.post('/complete', optionalAuthenticate, async (req, res) => {
         mediaKind,
         mimeType,
         forceVp9,
-        ...scenario,
+        platform,
+        content,
+        device,
+        network,
+        restoreMethod,
       },
       { removeOnComplete: 100, removeOnFail: 50 }
     );
@@ -152,7 +156,7 @@ router.post('/complete', optionalAuthenticate, async (req, res) => {
       jobId: job._id,
       status: 'queued',
       mediaKind,
-      scenario: scenario.platform, // handy for debugging in the network tab
+      platform,
     });
   } catch (err: any) {
     console.error('[upload/complete]', err);

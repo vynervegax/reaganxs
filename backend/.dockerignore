@@ -2,7 +2,6 @@ node_modules
 dist
 build
 coverage
-.next
 .turbo
 .git
 .gitignore
@@ -11,9 +10,10 @@ coverage
 !.env.example
 tmp
 uploads
+models/*.onnx
+models/*.pth
+models/*.safetensors
 *.log
-npm-debug.log*
-pnpm-debug.log*
 Dockerfile
 .dockerignore
 README.md

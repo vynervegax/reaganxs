@@ -1,235 +1,155 @@
-// src/lib/restore.ts
-
 'use client';
-import * as ort from 'onnxruntime-web';
 
-const R2 =
-  (typeof process !== 'undefined' && process.env.NEXT_PUBLIC_R2_PUBLIC_URL) ||
-  'https://pub-3e1cccdd28344fe2bf9883405d1f1e4f.r2.dev';
+import { MODELS, type ModelId, isModelId } from '@/lib/models';
+import { applyShader, shadersAvailable, type ShaderMethod } from '@/lib/shaders';
+import {
+  loadModel, runSuperResolution, tensorToImageData, inferenceCaps, type EpChoice,
+} from '@/lib/inference';
 
-const MODEL_URLS = {
-  'real-web-photo-rgt-s': 'https://pub-3e1cccdd28344fe2bf9883405d1f1e4f.r2.dev/models/4xRealWebPhoto_v2_rtg_s.onnx',
-  dat2: 'https://pub-3e1cccdd28344fe2bf9883405d1f1e4f.r2.dev/models/4xRealWebPhoto_v4_fp32_opset17.onnx',
-  bhi: 'https://pub-3e1cccdd28344fe2bf9883405d1f1e4f.r2.dev/models/4xBHI_realplksr_dysample_real.onnx',
-} as const;
+export type RestoreMethod = ModelId | ShaderMethod;
+export type { ModelId };
 
+export type RestoreOpts = {
+  maxWidth?: number;
+  sharpen?: number;
+  antiringing?: number;
+  tile?: number;
+  onProgress?: (fraction: number, stage: string) => void;
+};
 
-export type ModelName = keyof typeof MODEL_URLS;
+export type RestoreOutcome = {
+  blob: Blob;
+  width: number;
+  height: number;
+  method: RestoreMethod;
+  engine: 'webgpu' | 'webnn' | 'wasm' | 'webgl2' | 'canvas';
+  exact: boolean;
+  notes: string[];
+};
 
-const ORT_WASM_BASE =
-  (typeof process !== 'undefined' && process.env.NEXT_PUBLIC_ORT_WASM_BASE) ||
-  'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/';
+const WEIGHTS: Record<ModelId, string> = {
+  bhi: '4xBHI_realplksr_dysample_real.onnx',
+  'real-web-photo-rgt-s': '4xRealWebPhoto_v2_rtg_s.onnx',
+  dat2: 'DAT2_x4.onnx',
+};
 
-let ortReady: Promise<void> | null = null;
-const sessions: Partial<Record<ModelName, ort.InferenceSession>> = {};
-
-async function ensureOrt() {
-  if (!ortReady) {
-    ortReady = (async () => {
-      // Critical for Cloudflare Pages: WASM is NOT in your deploy
-      ort.env.wasm.wasmPaths = ORT_WASM_BASE.endsWith('/')
-        ? ORT_WASM_BASE
-        : `${ORT_WASM_BASE}/`;
-      // Safer default for mobile / low RAM
-      ort.env.wasm.numThreads = 1;
-    })();
-  }
-  await ortReady;
+function isShader(m: string): m is ShaderMethod {
+  return m === 'ewa-jinc' || m === 'ewa-robidoux' || m === 'easu' || m === 'rcas' || m === 'fsr';
 }
 
-export async function loadModel(name: ModelName) {
-  await ensureOrt();
-  if (sessions[name]) return sessions[name]!;
-
-  const url = MODEL_URLS[name];
-  if (!url || url.includes('your-r2')) {
-    throw new Error(`Model URL not configured for "${name}"`);
-  }
-
-  sessions[name] = await ort.InferenceSession.create(url, {
-    executionProviders: ['wasm'], // add 'webgpu' later when stable for you
-  });
-  return sessions[name]!;
+function ctx2d(c: HTMLCanvasElement, frequent = false) {
+  const g = c.getContext('2d', frequent ? { willReadFrequently: true } : undefined);
+  if (!g) throw new Error('Canvas 2D unavailable');
+  return g;
 }
 
-function preprocessImage(imageData: ImageData): ort.Tensor {
-  const { data, width, height } = imageData;
-  const plane = width * height;
-  const input = new Float32Array(3 * plane);
-  for (let i = 0; i < plane; i++) {
-    input[i] = data[i * 4] / 255;
-    input[plane + i] = data[i * 4 + 1] / 255;
-    input[2 * plane + i] = data[i * 4 + 2] / 255;
-  }
-  return new ort.Tensor('float32', input, [1, 3, height, width]);
+async function decode(file: File, cap: number) {
+  const bmp = await createImageBitmap(file);
+  const s = Math.min(1, cap / Math.max(bmp.width, bmp.height));
+  const w = Math.max(2, Math.round(bmp.width * s));
+  const h = Math.max(2, Math.round(bmp.height * s));
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  ctx2d(c, true).drawImage(bmp, 0, 0, w, h);
+  bmp.close();
+  return { canvas: c, width: w, height: h };
 }
 
-function postprocessOutput(
-  output: Float32Array,
-  outW: number,
-  outH: number,
-  ctx: CanvasRenderingContext2D
-): ImageData {
-  const plane = outW * outH;
-  const outImage = ctx.createImageData(outW, outH);
-  for (let i = 0; i < plane; i++) {
-    outImage.data[i * 4] = Math.min(255, Math.max(0, output[i] * 255));
-    outImage.data[i * 4 + 1] = Math.min(
-      255,
-      Math.max(0, output[plane + i] * 255)
-    );
-    outImage.data[i * 4 + 2] = Math.min(
-      255,
-      Math.max(0, output[2 * plane + i] * 255)
-    );
-    outImage.data[i * 4 + 3] = 255;
-  }
-  return outImage;
-}
-
-/** Cap input side so browser VRAM/RAM survives 4× models */
-function maxSide(w: number, h: number, max = 512): { w: number; h: number } {
-  const m = Math.max(w, h);
-  if (m <= max) return { w, h };
-  const s = max / m;
-  return { w: Math.max(1, Math.round(w * s)), h: Math.max(1, Math.round(h * s)) };
-}
-
-export async function restoreImage(
-  file: File,
-  model: ModelName
-): Promise<Blob> {
-  const session = await loadModel(model);
-  const bitmap = await createImageBitmap(file);
-  const { w, h } = maxSide(bitmap.width, bitmap.height, 512);
-
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext('2d')!;
-  ctx.drawImage(bitmap, 0, 0, w, h);
-  const imageData = ctx.getImageData(0, 0, w, h);
-
-  const feeds: Record<string, ort.Tensor> = {
-    input: preprocessImage(imageData),
-  };
-  // If your ONNX input name differs, change "input"
-  const results = await session.run(feeds);
-  const outName = session.outputNames[0];
-  const output = results[outName].data as Float32Array;
-
-  const scale = 4;
-  const outW = w * scale;
-  const outH = h * scale;
-
-  const outCanvas = document.createElement('canvas');
-  outCanvas.width = outW;
-  outCanvas.height = outH;
-  const outCtx = outCanvas.getContext('2d')!;
-  outCtx.putImageData(postprocessOutput(output, outW, outH, outCtx), 0, 0);
-
-  return new Promise((resolve, reject) =>
-    outCanvas.toBlob(
-      (b) => (b ? resolve(b) : reject(new Error('toBlob failed'))),
-      'image/png'
-    )
-  );
+function toBlob(c: HTMLCanvasElement, type = 'image/png', q = 1): Promise<Blob> {
+  return new Promise((res, rej) =>
+    c.toBlob((b) => (b ? res(b) : rej(new Error('Encode failed'))), type, q));
 }
 
 /**
- * Full-timeline 4× in-browser is extremely heavy.
- * Prefer: short clips, low fps, or Tauri/server for long video.
+ * Single entry point. Dispatches on the selected method:
+ *   shader ids → real EWA / EASU / RCAS kernels on WebGL2
+ *   model ids  → ONNX with WebNN → WebGPU → WASM, int8 on WASM / fp16 elsewhere
  */
-export async function restoreVideo(
+export async function restore(
   file: File,
-  model: ModelName,
-  fps = 8,
-  onProgress?: (progress: number) => void,
-  maxSeconds = 15
-): Promise<Blob> {
-  const session = await loadModel(model);
-  const videoUrl = URL.createObjectURL(file);
-  const video = document.createElement('video');
-  video.src = videoUrl;
-  video.muted = true;
-  video.playsInline = true;
-  video.preload = 'auto';
+  method: RestoreMethod,
+  opts: RestoreOpts = {}
+): Promise<RestoreOutcome> {
+  const notes: string[] = [];
+  const cap = opts.maxWidth ?? (isShader(method) ? 2048 : 512);
+  const src = await decode(file, cap);
 
-  await new Promise<void>((resolve, reject) => {
-    video.onloadedmetadata = () => resolve();
-    video.onerror = () => reject(new Error('Video load failed'));
-  });
-
-  const duration = Math.min(video.duration || 0, maxSeconds);
-  const { w: width, h: height } = maxSide(
-    video.videoWidth,
-    video.videoHeight,
-    320
-  );
-  const scale = 4;
-  const outW = width * scale;
-  const outH = height * scale;
-
-  const inputCanvas = document.createElement('canvas');
-  inputCanvas.width = width;
-  inputCanvas.height = height;
-  const inputCtx = inputCanvas.getContext('2d')!;
-
-  const outputCanvas = document.createElement('canvas');
-  outputCanvas.width = outW;
-  outputCanvas.height = outH;
-  const outputCtx = outputCanvas.getContext('2d')!;
-
-  const stream = outputCanvas.captureStream(fps);
-  let mimeType = 'video/webm;codecs=vp9';
-  if (!MediaRecorder.isTypeSupported(mimeType)) mimeType = 'video/webm';
-
-  const mediaRecorder = new MediaRecorder(stream, { mimeType });
-  const chunks: Blob[] = [];
-  mediaRecorder.ondataavailable = (e) => {
-    if (e.data.size) chunks.push(e.data);
-  };
-
-  const recordedBlob = new Promise<Blob>((resolve, reject) => {
-    mediaRecorder.onstop = () =>
-      resolve(new Blob(chunks, { type: mimeType }));
-    mediaRecorder.onerror = () => reject(new Error('MediaRecorder error'));
-  });
-
-  mediaRecorder.start();
-  const totalFrames = Math.max(1, Math.floor(duration * fps));
-
-  try {
-    for (let currentFrame = 0; currentFrame < totalFrames; currentFrame++) {
-      const time = currentFrame / fps;
-      video.currentTime = Math.min(time, duration);
-      await new Promise<void>((resolve) => {
-        const onSeeked = () => {
-          video.removeEventListener('seeked', onSeeked);
-          resolve();
-        };
-        video.addEventListener('seeked', onSeeked);
-      });
-
-      inputCtx.drawImage(video, 0, 0, width, height);
-      const imageData = inputCtx.getImageData(0, 0, width, height);
-      const results = await session.run({
-        input: preprocessImage(imageData),
-      });
-      const outName = session.outputNames[0];
-      const output = results[outName].data as Float32Array;
-      outputCtx.putImageData(
-        postprocessOutput(output, outW, outH, outputCtx),
-        0,
-        0
-      );
-      onProgress?.(currentFrame / totalFrames);
-    }
-  } finally {
-    mediaRecorder.stop();
-    video.remove();
-    URL.revokeObjectURL(videoUrl);
+  if (isShader(method)) {
+    opts.onProgress?.(0.15, 'shader');
+    const scale = Math.min(4, Math.max(1, Math.round(2)));
+    const out = applyShader(method, src.canvas, src.width, src.height, {
+      width: src.width * scale,
+      height: src.height * scale,
+      sharpen: opts.sharpen ?? 0.35,
+      antiringing: opts.antiringing ?? 0.8,
+    });
+    opts.onProgress?.(0.9, 'encode');
+    const exact = shadersAvailable();
+    if (!exact) notes.push('WebGL2 unavailable — high-quality canvas resample used instead of the GPU kernel.');
+    if (method === 'fsr') notes.push('FSR: EASU upsample followed by RCAS sharpen, both on GPU.');
+    return {
+      blob: await toBlob(out), width: out.width, height: out.height,
+      method, engine: exact ? 'webgl2' : 'canvas', exact, notes,
+    };
   }
 
-  return recordedBlob;
+  if (!isModelId(method)) throw new Error(`Unknown restore method: ${method}`);
+  const base = WEIGHTS[method];
+  opts.onProgress?.(0.05, 'load');
+
+  let session: Awaited<ReturnType<typeof loadModel>>;
+  try {
+    session = await loadModel(base);
+  } catch (e) {
+    notes.push(`Weights unavailable (${e instanceof Error ? e.message : 'load failed'}) — EWA-Robidoux shader used instead.`);
+    const out = applyShader('ewa-robidoux', src.canvas, src.width, src.height, {
+      width: src.width * 2, height: src.height * 2, sharpen: opts.sharpen ?? 0.3,
+    });
+    return {
+      blob: await toBlob(out), width: out.width, height: out.height,
+      method, engine: shadersAvailable() ? 'webgl2' : 'canvas', exact: false, notes,
+    };
+  }
+
+  const choice: EpChoice = session.choice;
+  notes.push(`${choice.ep.toUpperCase()} · ${choice.precision} — ${choice.reason}`);
+  notes.push(`Weights: ${session.file}`);
+
+  const g = ctx2d(src.canvas, true);
+  const rgba = g.getImageData(0, 0, src.width, src.height).data;
+
+  const t = await runSuperResolution(session.session, rgba, src.width, src.height, {
+    tile: opts.tile ?? (choice.ep === 'wasm' ? 192 : 256),
+    overlap: 16,
+    scale: 4,
+    onProgress: (f) => opts.onProgress?.(0.1 + f * 0.8, 'inference'),
+  });
+
+  const out = document.createElement('canvas');
+  out.width = t.width; out.height = t.height;
+  ctx2d(out).putImageData(tensorToImageData(t, ctx2d(out)), 0, 0);
+  opts.onProgress?.(0.95, 'encode');
+
+  return {
+    blob: await toBlob(out), width: out.width, height: out.height,
+    method, engine: choice.ep, exact: true, notes,
+  };
+}
+
+/** Back-compatible signature used by the Studio and model picker. */
+export async function restoreImage(
+  file: File,
+  method: RestoreMethod = MODELS[0].id,
+  opts: RestoreOpts = {}
+): Promise<Blob> {
+  const r = await restore(file, method, opts);
+  return r.blob;
+}
+
+export async function restoreWithReport(file: File, method: RestoreMethod, opts: RestoreOpts = {}) {
+  return restore(file, method, opts);
+}
+
+export async function capabilities() {
+  return { shaders: shadersAvailable(), inference: await inferenceCaps() };
 }

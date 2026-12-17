@@ -1,15 +1,19 @@
 //shared
 
-// backend/src/config/tiers.ts
-
 export type UserTier = 'demo' | 'free' | 'premium' | 'desktop';
 
-/** Only these three restoration models remain. */
+/**
+ * Restoration methods.
+ * Shaders are always allowed on non-web surfaces.
+ * Neural slots (real-esrgan, cugan) are placeholders until weights ship.
+ */
 export type RestorationModel =
   | 'none'
-  | 'bhi'
-  | 'real-web-photo-rgt-s'
-  | 'dat2';
+  | 'ewa-jinc'
+  | 'ewa-robidoux'
+  | 'fsr'
+  | 'real-esrgan'
+  | 'cugan';
 
 export interface TierOffering {
   label: string;
@@ -24,6 +28,8 @@ export interface TierOffering {
   canUseVMAF: boolean;
   enforceSizeGate: true;
 }
+
+const SHADERS: RestorationModel[] = ['ewa-jinc', 'ewa-robidoux', 'fsr'];
 
 export const PROGRESSIVE_OFFERINGS: Record<UserTier, TierOffering> = {
   demo: {
@@ -42,8 +48,8 @@ export const PROGRESSIVE_OFFERINGS: Record<UserTier, TierOffering> = {
   free: {
     label: 'Free',
     codecs: ['av1', 'vp9'],
-    models: ['real-web-photo-rgt-s'],
-    defaultModel: 'real-web-photo-rgt-s',
+    models: [...SHADERS],
+    defaultModel: 'ewa-jinc',
     vp9OnSlowOrWeak: true,
     maxWidth: 1280,
     expiryHours: 72,
@@ -55,8 +61,8 @@ export const PROGRESSIVE_OFFERINGS: Record<UserTier, TierOffering> = {
   premium: {
     label: 'Premium',
     codecs: ['av1', 'vp9'],
-    models: ['real-web-photo-rgt-s'],
-    defaultModel: 'real-web-photo-rgt-s',
+    models: [...SHADERS, 'real-esrgan', 'cugan'],
+    defaultModel: 'ewa-jinc',
     vp9OnSlowOrWeak: true,
     maxWidth: 1920,
     expiryHours: 168,
@@ -68,8 +74,8 @@ export const PROGRESSIVE_OFFERINGS: Record<UserTier, TierOffering> = {
   desktop: {
     label: 'Desktop',
     codecs: ['av1', 'vp9'],
-    models: ['bhi', 'real-web-photo-rgt-s', 'dat2'],
-    defaultModel: 'dat2',
+    models: [...SHADERS, 'real-esrgan', 'cugan'],
+    defaultModel: 'ewa-jinc',
     vp9OnSlowOrWeak: true,
     maxWidth: 3840,
     expiryHours: 0,
@@ -95,6 +101,10 @@ export function modelAllowed(
   model: string | null | undefined
 ): boolean {
   if (!model || model === 'none') return true;
+  // Shaders are allowed for any non-demo tier
+  if (model === 'ewa-jinc' || model === 'ewa-robidoux' || model === 'fsr') {
+    return tier !== 'demo';
+  }
   return PROGRESSIVE_OFFERINGS[tier].models.includes(model as RestorationModel);
 }
 
