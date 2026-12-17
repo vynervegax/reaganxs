@@ -920,7 +920,12 @@ class Bytes {
   elS(id: number[], s: string) { const p = new Bytes(s.length || 1); p.str(s); this.el(id, p); }
   elB(id: number[], b: Uint8Array) { const p = new Bytes(b.length || 1); p.raw(b); this.el(id, p); }
   view() { return this.buf.subarray(0, this.len); }
-  take(): Uint8Array { const c = new Uint8Array(this.len); c.set(this.view()); return c; }
+  take(): BlobPart {
+    const c = new Uint8Array(this.len);
+    c.set(this.view());
+    // Slice to a plain ArrayBuffer so it satisfies BlobPart under TS 5.x
+    return c.buffer.slice(c.byteOffset, c.byteOffset + c.byteLength);
+  }
 }
 
 function opusHead(channels: number, preSkip: number, rate: number) {
