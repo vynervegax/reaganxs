@@ -357,7 +357,15 @@ export function applyShader(
   const ring = Math.min(1, Math.max(0, opts.antiringing ?? 0.8));
 
   const ctx = context();
-  if (!ctx || !canvas) return fallback(src, srcW, srcH, w, h);
+  if (!ctx || !canvas) {
+  if (typeof ImageData !== 'undefined' && src instanceof ImageData) {
+    const c = document.createElement('canvas');
+    c.width = srcW; c.height = srcH;
+    c.getContext('2d')!.putImageData(src, 0, 0);
+    return fallback(c, srcW, srcH, w, h);
+  }
+  return fallback(src as CanvasImageSource, srcW, srcH, w, h);
+}
 
   const first = method === 'fsr' ? 'easu' : method;
   const spec = bodyFor(first);
