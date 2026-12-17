@@ -321,6 +321,17 @@ function pass(
   ctx.drawArrays(ctx.TRIANGLES, 0, 3);
 }
 
+
+function toCanvasSource(src: TexImageSource, w: number, h: number): CanvasImageSource {
+  if (typeof ImageData !== 'undefined' && src instanceof ImageData) {
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    c.getContext('2d')!.putImageData(src, 0, 0);
+    return c;
+  }
+  return src as CanvasImageSource;
+}
+
 function fallback(src: CanvasImageSource, sw: number, sh: number, w: number, h: number): HTMLCanvasElement {
   const out = document.createElement('canvas');
   out.width = w; out.height = h;
@@ -357,20 +368,12 @@ export function applyShader(
   const ring = Math.min(1, Math.max(0, opts.antiringing ?? 0.8));
 
   const ctx = context();
-  if (!ctx || !canvas) {
-  if (typeof ImageData !== 'undefined' && src instanceof ImageData) {
-    const c = document.createElement('canvas');
-    c.width = srcW; c.height = srcH;
-    c.getContext('2d')!.putImageData(src, 0, 0);
-    return fallback(c, srcW, srcH, w, h);
-  }
-  return fallback(src as CanvasImageSource, srcW, srcH, w, h);
-}
+  if (!ctx || !canvas) return fallback(toCanvasSource(src, srcW, srcH), srcW, srcH, w, h);
 
   const first = method === 'fsr' ? 'easu' : method;
   const spec = bodyFor(first);
   const prog = compile(ctx, spec.body, spec.key);
-  if (!prog) return fallback(src, srcW, srcH, w, h);
+  if (!prog) return fallback(toCanvasSource(src, srcW, srcH), srcW, srcH, w, h);
 
   canvas.width = w; canvas.height = h;
   const tex = upload(ctx, src, srcW, srcH);
