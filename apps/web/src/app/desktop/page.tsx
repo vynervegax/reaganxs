@@ -10,7 +10,7 @@ import {
    ReaganXS Studio — on-device restoration workspace.
 
    Restoration is carried by three real WebGL2 kernels compiled in this file:
-   EWA-Jinc, EWA-Robidoux and FSR 1.0 (EASU → RCAS). They replace the neural
+   EWA-RobidouxSharp, EWA-Robidoux and FSR 1.0 (EASU → RCAS). They replace the neural
    weights entirely. Real-ESRGAN and Real-CUGAN occupy the two neural slots as
    declared placeholders until weights ship.
 
@@ -44,7 +44,7 @@ function audioDecodeBudget(): number {
 
 /* ── engines ─────────────────────────────────────────────────────────────── */
 
-type ShaderId = 'jinc' | 'robidoux' | 'fsr';
+type ShaderId = 'robidouxsharp' | 'robidoux' | 'fsr';
 type NeuralId = 'esrgan' | 'cugan';
 type EngineId = ShaderId | NeuralId;
 
@@ -62,19 +62,19 @@ type EngineSpec = {
 
 const ENGINES: readonly EngineSpec[] = [
   {
-    id: 'jinc',
-    name: 'EWA · Jinc',
-    family: 'Elliptical weighted average',
-    note: 'Windowed-Jinc resample. The most analog, theater-like presentation.',
-    detail: 'Radial jinc(x)·jinc(x/3) kernel gathered over an elliptical footprint. Clean, ringing-resistant — first choice for live action at 1080p and above.',
-    live: true, speed: 88, quality: 86, accent: '#22d3ee',
+    id: 'robidouxsharp',
+    name: 'EWA · RobidouxSharp',
+    family: 'Keys cubic · B 0.262 / C 0.369',
+    note: 'Tighter support. Recovers edge bite on low-bitrate sources without Lanczos ringing.',
+    detail: 'RobidouxSharp Keys cubic under the same EWA gather. Sharper lobes than plain Robidoux — first choice for live action and archival sources that need more edge definition.',
+    live: true, speed: 90, quality: 88, accent: '#22d3ee',
   },
   {
     id: 'robidoux',
     name: 'EWA · Robidoux',
     family: 'Keys cubic · B 0.378 / C 0.311',
     note: 'Softer lobes. Avoids amplifying compression artefacts.',
-    detail: 'Robidoux Keys cubic under the same EWA gather. Tighter support than Jinc, gentler lobes — best on noisy, archival or low-bitrate sources.',
+    detail: 'Robidoux Keys cubic under the same EWA gather. Softer lobes than RobidouxSharp — best on noisy, archival or low-bitrate sources.',
     live: true, speed: 92, quality: 80, accent: '#c084fc',
   },
   {
@@ -104,10 +104,10 @@ const ENGINES: readonly EngineSpec[] = [
 ] as const;
 
 const SHADERS = ENGINES.filter((e) => e.live);
-const DEFAULT_SHADER: ShaderId = 'jinc';
+const DEFAULT_SHADER: ShaderId = 'robidouxsharp';
 
 function isShaderId(v: unknown): v is ShaderId {
-  return v === 'jinc' || v === 'robidoux' || v === 'fsr';
+  return v === 'robidouxsharp' || v === 'robidoux' || v === 'fsr';
 }
 function engineSpec(id: EngineId): EngineSpec {
   return ENGINES.find((e) => e.id === id) ?? ENGINES[0];
@@ -185,19 +185,19 @@ function modeSettings(mode: QualityMode): Partial<Params> {
     return { resolution: 720, fps: 24, bitrate: 4, denoise: 0, sharpen: 0, deband: 6, grain: 0, contrast: 0, saturation: 0, exportMode: 'live', shader: 'fsr' };
   }
   if (mode === 'performance') {
-    return { resolution: 1080, fps: 30, bitrate: 14, denoise: 28, sharpen: 40, deband: 22, exportMode: 'offline', shader: 'jinc' };
+    return { resolution: 1080, fps: 30, bitrate: 14, denoise: 28, sharpen: 40, deband: 22, exportMode: 'offline', shader: 'robidouxsharp' };
   }
   return { resolution: 720, fps: 30, bitrate: 6, denoise: 10, sharpen: 18, deband: 10, grain: 0, contrast: 2, saturation: 2, exportMode: 'offline' };
 }
 
 const LOOK_PRESETS: { id: string; name: string; hint: string; patch: Partial<Params> }[] = [
-  { id: 'cinema', name: 'Cinema', hint: 'Live action, 1080p and up', patch: { shader: 'jinc', antiring: 85, denoise: 18, deband: 14, contrast: 4, saturation: 5, sharpen: 30, grain: 0 } },
+  { id: 'cinema', name: 'Cinema', hint: 'Live action, 1080p and up', patch: { shader: 'robidouxsharp', antiring: 85, denoise: 18, deband: 14, contrast: 4, saturation: 5, sharpen: 30, grain: 0 } },
   { id: 'archival', name: 'Archival', hint: 'Noisy, old, low bitrate', patch: { shader: 'robidoux', antiring: 70, denoise: 48, deband: 30, contrast: 5, saturation: 4, sharpen: 24, grain: 4 } },
   { id: 'lineart', name: 'Line art', hint: 'Anime, flat regions, hard edges', patch: { shader: 'fsr', antiring: 75, denoise: 26, deband: 30, contrast: 6, saturation: 10, sharpen: 48, grain: 0 } },
   { id: 'screen', name: 'Screen / text', hint: 'Preserve glyphs, kill banding', patch: { shader: 'fsr', antiring: 90, denoise: 0, deband: 46, contrast: 3, saturation: 0, sharpen: 62, grain: 0 } },
   { id: 'film', name: 'Film grain', hint: 'Soft grade, synthetic grain', patch: { shader: 'robidoux', antiring: 65, denoise: 30, deband: 22, contrast: 9, saturation: -6, sharpen: 22, grain: 26 } },
   { id: 'motion', name: 'Smooth motion', hint: 'Cheap chain, 60 fps headroom', patch: { shader: 'fsr', denoise: 12, deband: 10, contrast: 2, saturation: 3, sharpen: 0, grain: 0, resolution: 720, fps: 60 } },
-  { id: 'archive', name: 'Archive master', hint: 'Source resolution, high bitrate', patch: { shader: 'jinc', antiring: 88, denoise: 10, deband: 14, contrast: 0, saturation: 0, sharpen: 16, grain: 0, resolution: 'source', maxSide: 3840, bitrate: 32, rateMode: 'bitrate' } },
+  { id: 'archive', name: 'Archive master', hint: 'Source resolution, high bitrate', patch: { shader: 'robidouxsharp', antiring: 88, denoise: 10, deband: 14, contrast: 0, saturation: 0, sharpen: 16, grain: 0, resolution: 'source', maxSide: 3840, bitrate: 32, rateMode: 'bitrate' } },
   { id: 'neutral', name: 'Neutral', hint: 'Resample only, no shaping', patch: { denoise: 0, deband: 0, contrast: 0, saturation: 0, sharpen: 0, grain: 0 } },
 ];
 
@@ -363,40 +363,15 @@ float keys(float x, float B, float C){
   return 0.0;
 }
 float robidoux(float x){ return keys(x, 0.37821575509399867, 0.31089212245300069); }
+float robidouxSharp(float x){ return keys(x, 0.26201440201440205, 0.36899279899279900); }
 `;
 
-const JINC = `
-float j1(float x){
-  float ax = abs(x);
-  if (ax < 8.0){
-    float y = x*x;
-    float a = x*(72362614232.0 + y*(-789505995.0 + y*(2709616.0 + y*(-4170.0 + y*3.0))));
-    float b = 144725228464.0 + y*(2300535.0 + y*(31097.0 + y*(221.0 + y)));
-    return a/b;
-  }
-  float z = 8.0/ax; float y = z*z; float xx = ax - 2.356194491;
-  float p = 1.0 + y*(0.183105e-2 + y*(-0.3516396496e-4 + y*(0.2457520174e-5 + y*(-0.240337019e-6))));
-  float q = 0.04687499995 + y*(-0.2002690873e-3 + y*(0.8449199096e-5 + y*(-0.88228987e-6 + y*0.105787412e-6)));
-  float ans = sqrt(0.636619772/ax)*(cos(xx)*p - z*sin(xx)*q);
-  return x < 0.0 ? -ans : ans;
-}
-float jinc(float x){
-  if (abs(x) < 1e-5) return 1.0;
-  float px = 3.141592653589793 * x;
-  return 2.0 * j1(px) / px;
-}
-float jincWindow(float x, float R){
-  if (x >= R) return 0.0;
-  return jinc(x) * jinc(x / R);
-}
-`;
 
-function ewaBody(kind: 'jinc' | 'robidoux') {
-  const support = kind === 'jinc' ? 3.0 : 2.0;
-  const weight = kind === 'jinc' ? `jincWindow(dist, ${support.toFixed(1)})` : 'robidoux(dist)';
+function ewaBody(kind: 'robidouxsharp' | 'robidoux') {
+  const support = 2.0;
+  const weight = kind === 'robidouxsharp' ? 'robidouxSharp(dist)' : 'robidoux(dist)';
   return `
 ${KEYS}
-${JINC}
 void main(){
   vec2 scale = uSrc / uDst;
   float r = max(max(scale.x, scale.y), 1.0);
@@ -582,7 +557,7 @@ function compileProg(key: string, body: string): GlProg | null {
 }
 
 function bodyFor(id: ShaderId | 'easu' | 'rcas'): { key: string; body: string } {
-  if (id === 'jinc') return { key: 'ewa-jinc', body: ewaBody('jinc') };
+  if (id === 'robidouxsharp') return { key: 'ewa-robidouxsharp', body: ewaBody('robidouxsharp') };
   if (id === 'robidoux') return { key: 'ewa-robidoux', body: ewaBody('robidoux') };
   if (id === 'rcas') return { key: 'rcas', body: RCAS_BODY };
   return { key: 'easu', body: EASU_BODY };
@@ -1405,7 +1380,7 @@ function LockScreen({ onSession, sfx, muted, onMute, standalone, installReady, o
                 <span className="bg-gradient-to-r from-[#f97316] via-[#e879f9] to-[#22d3ee] bg-clip-text text-transparent">No weights to download.</span>
               </h1>
               <p className="max-w-lg text-[15px] leading-relaxed text-[#c9b3a3]">
-                Restoration runs on <strong className="text-[#f7ece4]">EWA-Jinc</strong>,{' '}
+                Restoration runs on <strong className="text-[#f7ece4]">EWA-RobidouxSharp</strong>,{' '}
                 <strong className="text-[#f7ece4]">EWA-Robidoux</strong> and{' '}
                 <strong className="text-[#f7ece4]">FSR 1.0</strong> — real WebGL2 shaders compiled
                 in this page, dispatched identically in preview and export. Real-ESRGAN and
@@ -1415,7 +1390,7 @@ function LockScreen({ onSession, sfx, muted, onMute, standalone, installReady, o
             </div>
             <div className="grid gap-2.5 sm:grid-cols-2">
               {[
-                { i: <IcoLayers size={15} />, t: shaders ? 'Kernels compiled' : 'Canvas fallback', d: shaders ? 'Jinc · Robidoux · EASU + RCAS on WebGL2' : 'WebGL2 unavailable — high-quality resample used' },
+                { i: <IcoLayers size={15} />, t: shaders ? 'Kernels compiled' : 'Canvas fallback', d: shaders ? 'RobidouxSharp · Robidoux · EASU + RCAS on WebGL2' : 'WebGL2 unavailable — high-quality resample used' },
                 { i: <IcoClock size={15} />, t: 'No duplicated frames', d: 'Offline render · exact 1/fps timestamps' },
                 { i: <IcoChip size={15} />, t: caps.webcodecs ? 'WebCodecs ready' : 'Recorder fallback', d: caps.av1 ? `AV1 · ${caps.av1}` : caps.vp9 ? 'VP9 ready' : 'No encoder in this browser' },
                 { i: <IcoSoon size={15} />, t: 'Two neural slots', d: 'Real-ESRGAN and Real-CUGAN reserved' },
@@ -3048,7 +3023,7 @@ export default function DesktopStudioPage() {
                     </div>
                     <h2 className="text-[19px] font-semibold tracking-tight">Drop a clip or a frame</h2>
                     <p className="mx-auto mt-2 max-w-md text-[12.5px] leading-relaxed text-[#8d7566]">
-                      Jinc, Robidoux and FSR run on your GPU and are applied identically in preview
+                      RobidouxSharp, Robidoux and FSR run on your GPU and are applied identically in preview
                       and export. Offline rendering stamps every frame at your exact rate, so heavy
                       kernels never cause stutter. AV1 first, VP9 fallback, Opus audio.
                     </p>
@@ -3229,7 +3204,7 @@ export default function DesktopStudioPage() {
                 </div>
                 <Segmented label="Kernel · 1 2 3" value={params.shader} accent={activeEngine.accent}
                   disabled={!params.doRestore}
-                  options={SHADERS.map((s) => ({ v: s.id as ShaderId, l: s.id === 'fsr' ? 'FSR' : s.id === 'jinc' ? 'Jinc' : 'Robidoux' }))}
+                  options={SHADERS.map((s) => ({ v: s.id as ShaderId, l: s.id === 'fsr' ? 'FSR' : s.id === 'robidouxsharp' ? 'RobidouxSharp' : 'Robidoux' }))}
                   onChange={(v) => pickEngine(v)} />
                 <p className="text-[10px] leading-snug text-[#6d5a4e]">{activeEngine.detail}</p>
                 <Slider label="Antiringing" value={params.antiring} min={0} max={100} unit="%" accent="#22d3ee"
@@ -3514,7 +3489,7 @@ export default function DesktopStudioPage() {
                 ['⌘ / Ctrl + Enter', 'Restore still · export video'],
                 ['⌘ / Ctrl + S', 'Save the current result'],
                 ['⌘ / Ctrl + R', 'Reset the chain'],
-                ['1 / 2 / 3', 'Jinc · Robidoux · FSR'],
+                ['1 / 2 / 3', 'RobidouxSharp · Robidoux · FSR'],
                 ['Q / W / E', 'Speed · Balanced · Performance'],
                 ['B', 'Toggle restoration bypass'],
                 ['Space', 'Play / pause video · hold to compare stills'],
@@ -3532,7 +3507,7 @@ export default function DesktopStudioPage() {
             <div className="mt-4 space-y-2">
               <div className="rounded-lg border border-[#c084fc]/25 bg-[#c084fc]/[.06] p-3">
                 <p className="text-[11px] leading-snug text-[#d8b4fe]">
-                  <strong>Shaders carry restoration.</strong> Jinc, Robidoux and FSR are real WebGL2 kernels
+                  <strong>Shaders carry restoration.</strong> RobidouxSharp, Robidoux and FSR are real WebGL2 kernels
                   compiled in this page. Real-ESRGAN and Real-CUGAN hold the two neural slots as placeholders
                   until weights ship — no model download is required today.
                 </p>
@@ -3591,3 +3566,4 @@ function StyleBlock() {
     `}</style>
   );
 }
+```
