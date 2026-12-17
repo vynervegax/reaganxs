@@ -84,15 +84,18 @@ export function decideCompression(opts: {
   let crf = av1Crf(priority, opts.sizeMB);
   const preset = svtPreset(priority, opts.sizeMB);
 
-  // Web is compression-only, so spend a little more bitrate on the encode.
-  if (opts.platform === 'web') crf = Math.max(24, crf - 2);
+  // Web is compression-only. Spend more bitrate so the result still looks good
+  // without a restoration pass. Preset is unchanged so speed stays close.
+  if (opts.platform === 'web') {
+    crf = Math.max(20, crf - 5);
+  }
 
   const forceVp9 = opts.isDemo || (opts.network === 'slow' && opts.device === 'weak');
   const shouldRestore = opts.platform !== 'web' && opts.content !== 'screen' && !opts.isDemo;
 
   return {
     codec: forceVp9 ? 'vp9' : 'av1',
-    crf: forceVp9 ? vp9Crf(priority, opts.sizeMB) : crf,
+    crf: forceVp9 ? vp9Crf(priority, opts.sizeMB) - (opts.platform === 'web' ? 4 : 0) : crf,
     preset: forceVp9 ? vp9CpuUsed(priority) : preset,
     shouldRestore,
     restoreModel: shouldRestore ? 'real-web-photo-rgt-s' : 'none',
@@ -154,22 +157,32 @@ function scaleArgs(mb: number, dims: { w: number; h: number } | null, maxWidth?:
   return ['-vf', `scale=${cap}:${h}:flags=lanczos+accurate_rnd`];
 }
 
-function videoArgs(id: EncoderId, priority: Priority, mb: number): string[] {
+function videoArgs(id: EncoderId, priority: Priority, mb: number, platform: Platform): string[] {
+  const av1 = platform === 'web'
+    ? Math.max(20, av1Crf(priority, mb) - 5)
+    : av1Crf(priority, mb);
+  const vp9 = platform === 'web'
+    ? Math.max(22, vp9Crf(priority, mb) - 4)
+    : vp9Crf(priority, mb);
+  const hw = platform === 'web'
+    ? Math.max(18, hwCq(priority) - 4)
+    : hwCq(priority);
+
   switch (id) {
     case 'av1_nvenc':
       return ['-c:v', 'av1_nvenc', '-preset', hwPreset(id, priority),
-        '-rc', 'vbr', '-cq', String(hwCq(priority)), '-b:v', '0', '-spatial-aq', '1'];
+        '-rc', 'vbr', '-cq', String(hw), '-b:v', '0', '-spatial-aq', '1'];
     case 'av1_qsv':
       return ['-c:v', 'av1_qsv', '-preset', hwPreset(id, priority),
-        '-global_quality', String(hwCq(priority))];
+        '-global_quality', String(hw)];
     case 'av1_vaapi':
-      return ['-c:v', 'av1_vaapi', '-qp', String(hwCq(priority))];
+      return ['-c:v', 'av1_vaapi', '-qp', String(hw)];
     case 'libsvtav1':
       return ['-c:v', 'libsvtav1', '-preset', String(svtPreset(priority, mb)),
-        '-crf', String(av1Crf(priority, mb)),
+        '-crf', String(av1),
         '-svtav1-params', 'lp=4:tune=0:fast-decode=1', '-threads', '0'];
     case 'libvpx-vp9':
-      return ['-c:v', 'libvpx-vp9', '-crf', String(vp9Crf(priority, mb)), '-b:v', '0',
+      return ['-c:v', 'libvpx-vp9', '-crf', String(vp9), '-b:v', '0',
         '-cpu-used', String(vp9CpuUsed(priority)),
         '-deadline', priority === 'speed' ? 'realtime' : 'good',
         '-row-mt', '1', '-threads', '0'];
@@ -186,7 +199,8 @@ function outPathFor(id: EncoderId, dir: string, stem: string): string {
 
 async function encodeWith(
   probe: EncoderProbe, input: string, out: string,
-  priority: Priority, mb: number, scale: string[], audio: string[]
+  priority: Priority, mb: number, scale: string[], audio: string[],
+  platform: Platform
 ): Promise<number> {
   const isVp9 = encoderKind(probe.id) === 'vp9';
   const vf = probe.id === 'av1_vaapi'
@@ -201,7 +215,7 @@ async function encodeWith(
     '-i', input,
     '-map', '0:v:0', '-map', '0:a:0?',
     ...vf,
-    ...videoArgs(probe.id, priority, mb),
+    ...videoArgs(probe.id, priority, mb, platform),
     '-pix_fmt', isHardware(probe.id) ? 'nv12' : 'yuv420p',
     ...audio,
     ...(isVp9 ? [] : ['-movflags', '+faststart']),
@@ -277,7 +291,7 @@ export const compressionService = {
     for (const cand of chain) {
       const out = outPathFor(cand.id, dir, stem);
       try {
-        const size = await encodeWith(cand, inputPath, out, priority, mb, scale, audio);
+        const size = await encodeWith(cand, inputPath, out, priority, mb, scale, audio, platform);
         if (size >= originalSize) {
           console.warn(`[compress] ${cand.id} ${size} >= original ${originalSize} — returning original`);
           try { fs.unlinkSync(out); } catch { /* ignore */ }
