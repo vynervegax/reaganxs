@@ -2,6 +2,7 @@ import { spawn } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { COMPRESS } from '../config/constants';
+import type { Priority } from '../core/policy';
 
 const AV1_TIMEOUT_MS = 60 * 60 * 1000;
 const AV1_TIMEOUT_LARGE_MS = 90 * 60 * 1000;
@@ -31,6 +32,7 @@ export interface CompressionDecision {
 export type CompressOptions = {
   forceVp9?: boolean;
   tier?: string;
+  priority?: Priority;
   network?: NetworkSpeed;
   device?: DeviceTier;
   content?: ContentType;
@@ -40,22 +42,29 @@ export type CompressOptions = {
 export type CompressResult = {
   outputPath: string;
   codec: string;
+  codecKind: 'av1' | 'vp9';
+  encoder: string;
+  hardware: boolean;
+  encoderNotes: string[];
   compressedSize: number;
   savingsPercent: number;
   scenario: number;
   decision: CompressionDecision;
 };
 
-function av1PresetFor(mb: number): number {
-  if (mb >= HUGE_MB) return 11;
-  if (mb >= LARGE_MB) return 10;
+function av1PresetFor(mb: number, priority: Priority = 'balanced'): number {
+  if (mb >= HUGE_MB) return priority === 'quality' ? 9 : 11;
+  if (mb >= LARGE_MB) return priority === 'quality' ? 8 : 10;
+  if (priority === 'speed') return 11;
+  if (priority === 'quality') return 5;
   return 8;
 }
 
-function av1CrfFor(mb: number): number {
-  if (mb >= HUGE_MB) return 30;
-  if (mb >= LARGE_MB) return 28;
-  return 26;
+function av1CrfFor(mb: number, priority: Priority = 'balanced'): number {
+  const base = priority === 'speed' ? 34 : priority === 'quality' ? 26 : 30;
+  if (mb >= HUGE_MB) return Math.min(40, base + 4);
+  if (mb >= LARGE_MB) return Math.min(38, base + 2);
+  return base;
 }
 
 export function decideCompression(opts: {
@@ -65,9 +74,11 @@ export function decideCompression(opts: {
   content: ContentType;
   isDemo: boolean;
   platform: Platform;
+  priority?: Priority;
 }): CompressionDecision {
-  let crf = av1CrfFor(opts.sizeMB);
-  const preset = av1PresetFor(opts.sizeMB);
+  const priority = opts.priority ?? 'balanced';
+  let crf = av1CrfFor(opts.sizeMB, priority);
+  const preset = av1PresetFor(opts.sizeMB, priority);
 
   // Web has no restore → milder CRF
   if (opts.platform === 'web') {
@@ -150,6 +161,7 @@ export const compressionService = {
 
     const mb = inputMb(inputPath);
     const originalSize = fs.statSync(inputPath).size;
+    const priority = opts.priority ?? 'balanced';
     const decision = decideCompression({
       network: opts.network ?? 'fast',
       device: opts.device ?? 'strong',
@@ -157,10 +169,11 @@ export const compressionService = {
       content: opts.content ?? detectContentFromPath(inputPath),
       isDemo: opts.tier === 'demo',
       platform: opts.platform ?? 'web',
+      priority,
     });
 
     console.log(
-      `[compress] input=${mb.toFixed(1)}MB crf=${decision.crf} preset=${decision.preset} platform=${opts.platform ?? 'web'} restore=${decision.shouldRestore}`
+      `[compress] input=${mb.toFixed(1)}MB crf=${decision.crf} preset=${decision.preset} platform=${opts.platform ?? 'web'} priority=${priority} restore=${decision.shouldRestore}`
     );
 
     const audio = [
@@ -175,6 +188,8 @@ export const compressionService = {
       : mb >= HUGE_MB
         ? ['-vf', 'scale=min(1600\\,iw):-2']
         : [];
+
+    const notes: string[] = [];
 
     try {
       await run(
@@ -203,6 +218,10 @@ export const compressionService = {
         return {
           outputPath: av1,
           codec: COMPRESS.av1.codec,
+          codecKind: 'av1',
+          encoder: COMPRESS.av1.codec,
+          hardware: false,
+          encoderNotes: notes,
           compressedSize: size,
           savingsPercent: savingsPercent(originalSize, size),
           scenario: decision.scenario,
@@ -211,6 +230,7 @@ export const compressionService = {
       }
     } catch (e: any) {
       console.warn('[compress] AV1 → VP9', e?.message?.slice?.(0, 200));
+      notes.push('AV1 failed, fell back to VP9');
     }
 
     const vp9Crf = mb >= HUGE_MB ? '32' : mb >= LARGE_MB ? '30' : '28';
@@ -246,6 +266,10 @@ export const compressionService = {
     return {
       outputPath: vp9,
       codec: COMPRESS.vp9.codec,
+      codecKind: 'vp9',
+      encoder: COMPRESS.vp9.codec,
+      hardware: false,
+      encoderNotes: notes,
       compressedSize: size,
       savingsPercent: savingsPercent(originalSize, size),
       scenario: decision.scenario,
