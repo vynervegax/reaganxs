@@ -30,9 +30,12 @@ RUN PLACEBO=$(pkg-config --exists libplacebo && echo "--enable-libplacebo" || ec
 
 FROM node:22-bookworm-slim
 
+# Runtime libs that the FFmpeg binary was linked against.
+# libwebpmux3 provides libwebpmux.so.3 (required by --enable-libwebp).
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates tini \
-      libsvtav1enc1 libvpx7 libopus0 libaom3 libwebp7 \
+      libsvtav1enc1 libvpx7 libopus0 libaom3 \
+      libwebp7 libwebpmux3 libwebpdemux2 \
       libplacebo208 liblcms2-2 \
     && rm -rf /var/lib/apt/lists/*
 
