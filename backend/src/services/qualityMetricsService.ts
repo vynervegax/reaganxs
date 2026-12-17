@@ -1,35 +1,17 @@
-// backend/src/services/qualityMetricsService.ts
-
 import { spawn } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { encoderCapabilityService } from './encoderCapabilityService';
 import { vmafFloor, vmafSubsample } from '../core/policy';
+import type { QualityReport } from '../models/ProcessingJob';
 
-export type VmafResult = {
-  vmaf: number;
-  harmonicMean: number | null;
-  min: number | null;
-  max: number | null;
-  model: string;
-  subsample: number;
-  frames: number | null;
-  durationMs: number;
-  measured: true;
-} | {
-  vmaf: null;
-  measured: false;
-  reason: string;
-  durationMs: number;
-};
+export type VmafResult = QualityReport;
 
 function ffprobeDims(file: string): Promise<{ w: number; h: number } | null> {
   return new Promise((resolve) => {
-    const p = spawn('ffprobe', [
-      '-v', 'error', '-select_streams', 'v:0',
-      '-show_entries', 'stream=width,height', '-of', 'csv=p=0:s=x', file,
-    ]);
+    const p = spawn('ffprobe', ['-v', 'error', '-select_streams', 'v:0',
+      '-show_entries', 'stream=width,height', '-of', 'csv=p=0:s=x', file]);
     let out = '';
     const t = setTimeout(() => { try { p.kill('SIGKILL'); } catch { /* ignore */ } resolve(null); }, 12_000);
     p.stdout.on('data', (d) => (out += d.toString()));
@@ -53,25 +35,27 @@ function runFfmpeg(args: string[], timeoutMs: number): Promise<{ ok: boolean; er
   });
 }
 
+function blank(reason: string, durationMs: number, subsample: number): VmafResult {
+  return {
+    vmaf: null, vmafScore: null, harmonicMean: null, min: null, max: null,
+    model: null, subsample, frames: null, measured: false, reason,
+    durationMs: Math.round(durationMs),
+  };
+}
+
 export const qualityMetricsService = {
   async available(): Promise<boolean> {
     return (await encoderCapabilityService.caps()).filters.libvmaf;
   },
 
-  /**
-   * VMAF of `distorted` against `reference`.
-   * VMAF requires identical geometry, so the distorted file is scaled to the
-   * reference dimensions with lanczos before comparison.
-   */
   async runVMAF(
     reference: string,
     distorted: string,
     opts: { tier?: string; subsample?: number; timeoutMs?: number } = {}
   ): Promise<VmafResult> {
     const started = performance.now();
-    const fail = (reason: string): VmafResult => ({
-      vmaf: null, measured: false, reason, durationMs: Math.round(performance.now() - started),
-    });
+    const subsample = Math.max(1, opts.subsample ?? vmafSubsample(opts.tier ?? 'free'));
+    const fail = (reason: string) => blank(reason, performance.now() - started, subsample);
 
     if (!fs.existsSync(reference) || !fs.existsSync(distorted)) return fail('input missing');
     if (!(await this.available())) return fail('ffmpeg built without libvmaf');
@@ -80,13 +64,10 @@ export const qualityMetricsService = {
     const distDims = await ffprobeDims(distorted);
     if (!refDims || !distDims) return fail('could not read dimensions');
 
-    const subsample = Math.max(1, opts.subsample ?? vmafSubsample(opts.tier ?? 'free'));
     const threads = Math.max(1, Math.min(4, os.cpus().length));
     const logFile = path.join(os.tmpdir(), `vmaf_${Date.now()}_${Math.random().toString(36).slice(2)}.json`);
-
     const scale = refDims.w === distDims.w && refDims.h === distDims.h
-      ? 'null'
-      : `scale=${refDims.w}:${refDims.h}:flags=lanczos+accurate_rnd`;
+      ? 'null' : `scale=${refDims.w}:${refDims.h}:flags=lanczos+accurate_rnd`;
 
     const filter =
       `[0:v]setpts=PTS-STARTPTS,format=yuv420p[d];` +
@@ -110,16 +91,19 @@ export const qualityMetricsService = {
       const mean = Number(pooled.mean ?? json?.VMAF_score ?? NaN);
       if (!Number.isFinite(mean)) return fail('no pooled VMAF in log');
       const num = (v: unknown) => (Number.isFinite(Number(v)) ? Number(v) : null);
+      const score = Math.round(mean * 100) / 100;
       return {
-        vmaf: Math.round(mean * 100) / 100,
+        vmaf: score,
+        vmafScore: score,
         harmonicMean: num(pooled.harmonic_mean),
         min: num(pooled.min),
         max: num(pooled.max),
         model: 'vmaf_v0.6.1',
         subsample,
         frames: Array.isArray(json?.frames) ? json.frames.length : null,
-        durationMs: Math.round(performance.now() - started),
         measured: true,
+        reason: null,
+        durationMs: Math.round(performance.now() - started),
       };
     } catch {
       return fail('could not parse libvmaf log');
@@ -128,13 +112,10 @@ export const qualityMetricsService = {
     }
   },
 
-  /** A restore may only replace the compressed file if it clears the tier floor. */
   qualityGate(result: VmafResult, tier: string): { pass: boolean; reason: string } {
     const floor = vmafFloor(tier);
-    if (!result.measured) {
-      return { pass: true, reason: `VMAF unmeasured (${result.reason}) — size gate only` };
-    }
-    const score = result.harmonicMean ?? result.vmaf;
+    if (!result.measured) return { pass: true, reason: `VMAF unmeasured (${result.reason}) — size gate only` };
+    const score = result.harmonicMean ?? result.vmaf ?? 0;
     if (score >= floor) return { pass: true, reason: `VMAF ${score.toFixed(2)} ≥ ${floor}` };
     return { pass: false, reason: `VMAF ${score.toFixed(2)} < ${floor} — restore rejected` };
   },

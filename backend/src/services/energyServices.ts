@@ -4,24 +4,12 @@ import { spawn, execFile, type ChildProcess } from 'child_process';
 import {
   joulesPerCoreSecond, whFromJoules, joulesPerVideoMinute, whPerGbSaved,
 } from '../core/policy';
+import type { EnergyReport } from '../models/ProcessingJob';
 
 export type EnergySource = 'rapl+nvidia' | 'rapl' | 'nvidia' | 'estimated' | 'unavailable';
+export type { EnergyReport };
 
-export type EnergyReport = {
-  joules: number;
-  source: EnergySource;
-  cpuJoules: number | null;
-  gpuJoules: number | null;
-  wattsAvg: number | null;
-  durationMs: number;
-  /** Present only when the figure is a model, not a measurement. */
-  estimateBasis?: string;
-  joulesPerMinute: number | null;
-  whPerGbSaved: number | null;
-  wh: number;
-};
-
-type RaplZone = { dir: string; name: string; max: number };
+type RaplZone = { file: string; name: string; max: number };
 
 const POWERCAP = '/sys/class/powercap';
 const HW_CLASS = '/sys/class/hwmon';
@@ -30,18 +18,13 @@ let cachedZones: RaplZone[] | null = null;
 let nvidiaAvailable: boolean | null = null;
 
 function readInt(p: string): number | null {
-  try {
-    const v = fs.readFileSync(p, 'utf8').trim();
-    const n = Number(v);
-    return Number.isFinite(n) ? n : null;
-  } catch { return null; }
+  try { const n = Number(fs.readFileSync(p, 'utf8').trim()); return Number.isFinite(n) ? n : null; }
+  catch { return null; }
 }
-
 function readText(p: string): string | null {
   try { return fs.readFileSync(p, 'utf8').trim(); } catch { return null; }
 }
 
-/** Package/psys domains only — core+uncore are subsets and would double-count. */
 function discoverRapl(): RaplZone[] {
   if (cachedZones) return cachedZones;
   const out: RaplZone[] = [];
@@ -51,8 +34,9 @@ function discoverRapl(): RaplZone[] {
       const name = readText(path.join(dir, 'name')) ?? '';
       if (!/^package-\d+$/.test(name) && name !== 'psys') continue;
       const max = readInt(path.join(dir, 'max_energy_range_uj'));
-      const probe = readInt(path.join(dir, 'energy_uj'));
-      if (max && probe !== null) out.push({ dir, name, max });
+      if (max && readInt(path.join(dir, 'energy_uj')) !== null) {
+        out.push({ file: path.join(dir, 'energy_uj'), name, max });
+      }
     }
   } catch { /* powercap absent */ }
 
@@ -66,7 +50,7 @@ function discoverRapl(): RaplZone[] {
           const label = readText(path.join(dir, f.replace('_input', '_label'))) ?? '';
           if (label && !/package|socket/i.test(label)) continue;
           if (readInt(path.join(dir, f)) !== null) {
-            out.push({ dir: path.join(dir, f), name: label || f, max: 0 });
+            out.push({ file: path.join(dir, f), name: label || f, max: 0 });
           }
         }
       }
@@ -79,11 +63,9 @@ function discoverRapl(): RaplZone[] {
 function raplRead(): number | null {
   const zones = discoverRapl();
   if (!zones.length) return null;
-  let total = 0;
-  let any = false;
+  let total = 0, any = false;
   for (const z of zones) {
-    const file = z.dir.endsWith('_input') ? z.dir : path.join(z.dir, 'energy_uj');
-    const v = readInt(file);
+    const v = readInt(z.file);
     if (v !== null) { total += v; any = true; }
   }
   return any ? total : null;
@@ -101,22 +83,17 @@ async function probeNvidia(): Promise<boolean> {
   if (nvidiaAvailable !== null) return nvidiaAvailable;
   nvidiaAvailable = await new Promise<boolean>((resolve) => {
     execFile('nvidia-smi', ['--query-gpu=power.draw', '--format=csv,noheader,nounits'],
-      { timeout: 4000 }, (err, stdout) => {
-        resolve(!err && /^\s*\d+(\.\d+)?\s*$/m.test(String(stdout)));
-      });
+      { timeout: 4000 }, (err, stdout) => resolve(!err && /^\s*\d+(\.\d+)?\s*$/m.test(String(stdout))));
   });
   return nvidiaAvailable;
 }
 
-/** /proc/stat busy jiffies → core-seconds. Captures FFmpeg children too. */
 function procBusyJiffies(): number | null {
   const line = readText('/proc/stat')?.split('\n')[0];
   if (!line || !line.startsWith('cpu ')) return null;
   const n = line.trim().split(/\s+/).slice(1).map(Number);
   if (n.length < 5 || n.some((x) => !Number.isFinite(x))) return null;
-  const idle = (n[3] ?? 0) + (n[4] ?? 0);
-  const total = n.reduce((a, b) => a + b, 0);
-  return total - idle;
+  return n.reduce((a, b) => a + b, 0) - ((n[3] ?? 0) + (n[4] ?? 0));
 }
 
 export type EnergyMeter = {
@@ -132,17 +109,17 @@ class Meter implements EnergyMeter {
   private gpuSamples: Array<{ t: number; w: number }> = [];
   private stopped = false;
 
-  constructor(private useNvidia: boolean) {
+  constructor(useNvidia: boolean) {
     this.rapl0 = raplRead();
     this.busy0 = procBusyJiffies();
-    if (this.useNvidia) this.startGpu();
+    if (useNvidia) this.startGpu();
   }
 
   private startGpu() {
     try {
-      const p = spawn('nvidia-smi', [
-        '--query-gpu=power.draw', '--format=csv,noheader,nounits', '-lms', '250',
-      ], { stdio: ['ignore', 'pipe', 'ignore'] });
+      const p = spawn('nvidia-smi',
+        ['--query-gpu=power.draw', '--format=csv,noheader,nounits', '-lms', '250'],
+        { stdio: ['ignore', 'pipe', 'ignore'] });
       let buf = '';
       p.stdout.on('data', (d) => {
         buf += d.toString();
@@ -151,8 +128,7 @@ class Meter implements EnergyMeter {
         const now = performance.now();
         for (const l of lines) {
           const w = l.split(',').map((x) => Number(x.trim()))
-            .filter((x) => Number.isFinite(x))
-            .reduce((a, b) => a + b, 0);
+            .filter((x) => Number.isFinite(x)).reduce((a, b) => a + b, 0);
           if (w > 0) this.gpuSamples.push({ t: now, w });
         }
       });
@@ -165,11 +141,16 @@ class Meter implements EnergyMeter {
     const s = this.gpuSamples;
     if (s.length < 2) return null;
     let j = 0;
-    for (let i = 1; i < s.length; i++) {
-      const dt = (s[i].t - s[i - 1].t) / 1000;
-      j += ((s[i].w + s[i - 1].w) / 2) * dt;
-    }
+    for (let i = 1; i < s.length; i++) j += ((s[i].w + s[i - 1].w) / 2) * ((s[i].t - s[i - 1].t) / 1000);
     return j;
+  }
+
+  private empty(durationMs = 0): EnergyReport {
+    return {
+      joules: 0, source: 'unavailable', cpuJoules: null, gpuJoules: null, wattsAvg: null,
+      durationMs: Math.round(durationMs), joulesPerMinute: null, whPerGbSaved: null, wh: 0,
+      estimateBasis: 'No power counter available in this container.',
+    };
   }
 
   cancel() {
@@ -180,15 +161,12 @@ class Meter implements EnergyMeter {
   }
 
   async stop(videoSeconds = 0, bytesSaved = 0): Promise<EnergyReport> {
-    if (this.stopped) {
-      return this.empty();
-    }
+    if (this.stopped) return this.empty();
     this.stopped = true;
     const durationMs = performance.now() - this.t0;
 
     const rapl1 = raplRead();
-    const cpuJ = this.rapl0 !== null && rapl1 !== null
-      ? raplDelta(this.rapl0, rapl1) : null;
+    const cpuJ = this.rapl0 !== null && rapl1 !== null ? raplDelta(this.rapl0, rapl1) : null;
 
     try { this.gpu?.kill('SIGTERM'); } catch { /* ignore */ }
     await new Promise((r) => setTimeout(r, 60));
@@ -199,45 +177,29 @@ class Meter implements EnergyMeter {
     let source: EnergySource;
     let estimateBasis: string | undefined;
 
-    if (cpuJ !== null && gpuJ !== null) {
-      joules = cpuJ + gpuJ; source = 'rapl+nvidia';
-    } else if (cpuJ !== null) {
-      joules = cpuJ; source = 'rapl';
-    } else if (gpuJ !== null) {
-      joules = gpuJ; source = 'nvidia';
-    } else {
+    if (cpuJ !== null && gpuJ !== null) { joules = cpuJ + gpuJ; source = 'rapl+nvidia'; }
+    else if (cpuJ !== null) { joules = cpuJ; source = 'rapl'; }
+    else if (gpuJ !== null) { joules = gpuJ; source = 'nvidia'; }
+    else {
       const busy1 = procBusyJiffies();
-      if (this.busy0 !== null && busy1 !== null) {
-        const coreSeconds = Math.max(0, busy1 - this.busy0) / 100;
-        joules = coreSeconds * joulesPerCoreSecond();
-        source = 'estimated';
-        estimateBasis = `${coreSeconds.toFixed(2)} busy core-seconds × 6 W (no RAPL/GPU counter readable)`;
-      } else {
-        return this.empty(durationMs);
-      }
+      if (this.busy0 === null || busy1 === null) return this.empty(durationMs);
+      const coreSeconds = Math.max(0, busy1 - this.busy0) / 100;
+      joules = coreSeconds * joulesPerCoreSecond();
+      source = 'estimated';
+      estimateBasis = `${coreSeconds.toFixed(2)} busy core-seconds × 6 W (no RAPL/GPU counter readable)`;
     }
 
-    const wattsAvg = durationMs > 0 ? joules / (durationMs / 1000) : null;
     return {
       joules: Math.round(joules * 1000) / 1000,
       source,
       cpuJoules: cpuJ !== null ? Math.round(cpuJ * 1000) / 1000 : null,
       gpuJoules: gpuJ !== null ? Math.round(gpuJ * 1000) / 1000 : null,
-      wattsAvg: wattsAvg !== null ? Math.round(wattsAvg * 100) / 100 : null,
+      wattsAvg: durationMs > 0 ? Math.round((joules / (durationMs / 1000)) * 100) / 100 : null,
       durationMs: Math.round(durationMs),
-      estimateBasis,
+      estimateBasis: estimateBasis ?? null,
       joulesPerMinute: joulesPerVideoMinute(joules, videoSeconds),
       whPerGbSaved: whPerGbSaved(joules, bytesSaved),
       wh: whFromJoules(joules),
-    };
-  }
-
-  private empty(durationMs = 0): EnergyReport {
-    return {
-      joules: 0, source: 'unavailable', cpuJoules: null, gpuJoules: null,
-      wattsAvg: null, durationMs: Math.round(durationMs),
-      joulesPerMinute: null, whPerGbSaved: null, wh: 0,
-      estimateBasis: 'No power counter available in this container.',
     };
   }
 }
@@ -252,13 +214,6 @@ export const energyService = {
       procStat: procBusyJiffies() !== null,
     };
   },
-
-  async start(): Promise<EnergyMeter> {
-    return new Meter(await probeNvidia());
-  },
-
-  /** Synchronous convenience for callers that cannot await. */
-  startSync(): EnergyMeter {
-    return new Meter(nvidiaAvailable === true);
-  },
+  async start(): Promise<EnergyMeter> { return new Meter(await probeNvidia()); },
+  startSync(): EnergyMeter { return new Meter(nvidiaAvailable === true); },
 };

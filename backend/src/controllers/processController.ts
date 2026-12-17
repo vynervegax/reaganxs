@@ -1,12 +1,7 @@
 import { Request, Response } from 'express';
-import { ProcessingJob } from '../models/ProcessingJob';
+import { ProcessingJob, findJobLean } from '../models/ProcessingJob';
 import {
-  videoQueue,
-  removeQueuedBullJobs,
-  normalizePlatform,
-  normalizeDevice,
-  normalizeNetwork,
-  normalizeContent,
+  videoQueue, removeQueuedBullJobs, normalizeScenarioContext,
 } from '../queue/videoQueue';
 import { sanitizeFilename } from '../utils/sanitizer';
 import type { UserTier } from '../config/tiers';
@@ -14,7 +9,7 @@ import { resolveMediaKind, type MediaKind } from '../config/mediaKinds';
 
 const DEFAULT_DEVICE_PROFILE = { vram: 4, batteryLevel: 100, isLowPower: false };
 
-function readDeviceProfile(req: Request): any {
+function readDeviceProfile(req: Request): Record<string, unknown> {
   const raw = (req.body as any)?.deviceProfile;
   if (typeof raw === 'string') {
     try { return JSON.parse(raw); } catch { return { ...DEFAULT_DEVICE_PROFILE }; }
@@ -26,9 +21,7 @@ function readDeviceProfile(req: Request): any {
 export const processController = {
   async processVideo(req: Request, res: Response) {
     const file = req.file;
-    if (!file) {
-      return res.status(400).json({ success: false, message: 'No file uploaded' });
-    }
+    if (!file) return res.status(400).json({ success: false, message: 'No file uploaded' });
 
     const user = (req as any).user as
       | { id?: string; _id?: string; tier?: UserTier; preferredModel?: string }
@@ -41,74 +34,49 @@ export const processController = {
     const userId = user?.id || user?._id || null;
     const forceVp9 = req.body?.forceVp9 === 'true' || req.body?.forceVp9 === true;
 
-    // Absent platform ⇒ 'web' ⇒ compression only.
-    const platform = normalizePlatform(req.body?.platform);
-    const content = normalizeContent(req.body?.content);
-    const device = normalizeDevice(req.body?.device, deviceProfile);
-    const network = normalizeNetwork(req.body?.network, forceVp9);
-    const restoreMethod = req.body?.restoreMethod
-      ? String(req.body.restoreMethod)
-      : undefined;
+    const ctx = normalizeScenarioContext({
+      platform: req.body?.platform,
+      content: req.body?.content,
+      network: req.body?.network,
+      device: req.body?.device,
+      deviceProfile,
+      forceVp9,
+    });
+    const restoreMethod = req.body?.restoreMethod ? String(req.body.restoreMethod) : undefined;
 
     const mediaKind: MediaKind =
-      ((req as any).mediaKind as MediaKind) ||
-      resolveMediaKind(file.mimetype, file.originalname);
+      ((req as any).mediaKind as MediaKind) || resolveMediaKind(file.mimetype, file.originalname);
 
     const job = await ProcessingJob.create({
       userId,
       originalFilename: sanitizeFilename(file.originalname),
       originalSize: file.size,
-      mediaKind,
-      mimeType: file.mimetype,
-      status: 'queued',
-      progress: 0,
-      tier,
-      forceVp9,
-      platform,
-      content: content ?? null,
+      mediaKind, mimeType: file.mimetype,
+      status: 'queued', progress: 0, tier, forceVp9,
+      platform: ctx.platform, content: ctx.content ?? null,
       restoreMethod: restoreMethod ?? null,
     });
 
-    const bullJob = await videoQueue.add(
-      'process',
-      {
-        jobId: String(job._id),
-        filePath: file.path,
-        originalFilename: file.originalname,
-        originalSize: file.size,
-        userId: userId ? String(userId) : null,
-        tier,
-        preferredModel: req.body?.model ? String(req.body.model) : undefined,
-        deviceProfile,
-        mediaKind,
-        mimeType: file.mimetype,
-        forceVp9,
-        platform,
-        content,
-        device,
-        network,
-        restoreMethod,
-      },
-      { removeOnComplete: 100, removeOnFail: 50, priority: 5 }
-    );
+    const bullJob = await videoQueue.add('process', {
+      jobId: String(job._id),
+      filePath: file.path,
+      originalFilename: file.originalname,
+      originalSize: file.size,
+      userId: userId ? String(userId) : null,
+      tier,
+      preferredModel: req.body?.model ? String(req.body.model) : undefined,
+      deviceProfile, mediaKind, mimeType: file.mimetype, forceVp9,
+      platform: ctx.platform, content: ctx.content,
+      device: ctx.device, network: ctx.network, restoreMethod,
+    }, { removeOnComplete: 100, removeOnFail: 50, priority: 5 });
 
     await ProcessingJob.findByIdAndUpdate(job._id, { bullJobId: String(bullJob.id) });
-
-    return res.json({
-      success: true,
-      jobId: job._id,
-      status: 'queued',
-      mediaKind,
-      platform,
-    });
+    return res.json({ success: true, jobId: job._id, status: 'queued', mediaKind, platform: ctx.platform });
   },
 
   async getJobStatus(req: Request, res: Response) {
-    const job = await ProcessingJob.findById(req.params.id).lean();
-    if (!job) {
-      return res.status(404).json({ success: false, message: 'Job not found' });
-    }
-    const j = job as any;
+    const job = await findJobLean(req.params.id);
+    if (!job) return res.status(404).json({ success: false, message: 'Job not found' });
 
     return res.json({
       success: true,
@@ -120,43 +88,46 @@ export const processController = {
         modelUsed: job.modelUsed || null,
         savingsPercent: job.savingsPercent || 0,
         vmafScore: job.vmafScore ?? null,
+        quality: job.quality ?? null,
+        qualityGate: job.qualityGate ?? null,
+        energy: job.energy ?? null,
         restored: job.restored ?? false,
         didRestore: job.restored ?? false,
         restoreMode: job.restoreMode || null,
         codec: job.codec || null,
+        encoder: job.encoder ?? null,
+        hardwareEncoder: job.hardwareEncoder ?? false,
         originalSize: job.originalSize,
         finalSize: job.compressedSize || null,
-        compressedKey: j.compressedKey || null,
-        mediaKind: j.mediaKind || 'video',
+        compressedKey: job.compressedKey || null,
+        mediaKind: job.mediaKind || 'video',
         canRetryRestore: Boolean(
-          (job.status === 'failed' || job.status === 'cancelled') && j.compressedKey
+          (job.status === 'failed' || job.status === 'cancelled') && job.compressedKey
         ),
         error: job.error || null,
         previewFrames: job.previewFrameUrls || [],
         previewClipUrl: job.previewClipUrl || null,
-
-        // Surfaced so the UI can explain why nothing was restored.
-        platform: j.platform ?? 'web',
-        scenario: j.scenario ?? null,
-        crf: j.crf ?? null,
-        preset: j.preset ?? null,
-        restoreMethod: j.restoreMethod ?? null,
-        restorePlanReason: j.restorePlanReason ?? null,
-        restoreSkippedReason: j.restoreSkippedReason ?? null,
-        verifiedCodecs: j.verifiedCodecs ?? [],
-        completedAt: j.completedAt ?? null,
-        createdAt: j.createdAt ?? null,
-        expiresAt: j.expiresAt ?? null,
-        tier: j.tier ?? null,
+        platform: job.platform ?? 'web',
+        scenario: job.scenario ?? null,
+        crf: job.crf ?? null,
+        preset: job.preset ?? null,
+        restoreMethod: job.restoreMethod ?? null,
+        restoreEngine: job.restoreEngine ?? null,
+        restoreExact: job.restoreExact ?? false,
+        restorePlanReason: job.restorePlanReason ?? null,
+        restoreSkippedReason: job.restoreSkippedReason ?? null,
+        verifiedCodecs: job.verifiedCodecs ?? [],
+        completedAt: job.completedAt ?? null,
+        createdAt: job.createdAt ?? null,
+        expiresAt: job.expiresAt ?? null,
+        tier: job.tier ?? null,
       },
     });
   },
 
   async cancelJob(req: Request, res: Response) {
     const job = await ProcessingJob.findById(req.params.id);
-    if (!job) {
-      return res.status(404).json({ success: false, message: 'Job not found' });
-    }
+    if (!job) return res.status(404).json({ success: false, message: 'Job not found' });
 
     const user = (req as any).user as { id?: string; _id?: string } | undefined;
     const uid = user?.id || user?._id;
@@ -164,7 +135,7 @@ export const processController = {
       return res.status(403).json({ success: false, message: 'Not your job' });
     }
 
-    const status = job.status;
+    const status = String(job.status);
     if (status === 'completed' || status === 'cancelled') {
       return res.json({ success: true, status, message: 'Already finished' });
     }
@@ -176,15 +147,12 @@ export const processController = {
         if (bj) {
           const state = String(await bj.getState());
           if (state === 'waiting' || state === 'delayed' || state === 'prioritized') {
-            await bj.remove();
-            removed = 1;
+            await bj.remove(); removed = 1;
           }
         }
       }
       if (removed === 0) removed = await removeQueuedBullJobs(String(job._id));
-    } catch (e: any) {
-      console.warn('[cancel] queue remove', e?.message);
-    }
+    } catch (e: any) { console.warn('[cancel] queue remove', e?.message); }
 
     job.status = 'cancelled';
     job.error = 'Cancelled by user';
@@ -192,21 +160,16 @@ export const processController = {
     await job.save();
 
     return res.json({
-      success: true,
-      status: 'cancelled',
-      removedFromQueue: removed,
-      message:
-        status === 'queued' || status === 'pending'
-          ? 'Removed from queue'
-          : 'Marked cancelled (active encode may finish current step)',
+      success: true, status: 'cancelled', removedFromQueue: removed,
+      message: status === 'queued' || status === 'pending'
+        ? 'Removed from queue'
+        : 'Marked cancelled (active encode may finish current step)',
     });
   },
 
   async retryJob(req: Request, res: Response) {
     const job = await ProcessingJob.findById(req.params.id);
-    if (!job) {
-      return res.status(404).json({ success: false, message: 'Job not found' });
-    }
+    if (!job) return res.status(404).json({ success: false, message: 'Job not found' });
 
     const user = (req as any).user as { id?: string; _id?: string } | undefined;
     const uid = user?.id || user?._id;
@@ -227,64 +190,52 @@ export const processController = {
 
     const promote = req.body?.promote === true || req.body?.promote === 'true';
     const priority = promote ? 1 : 8;
-    const j = job as any;
-    const mediaKind = j.mediaKind || 'video';
-    const deviceProfile = req.body?.deviceProfile || { ...DEFAULT_DEVICE_PROFILE };
+    const mediaKind = job.mediaKind || 'video';
+    const deviceProfile = readDeviceProfile(req);
 
-    // Carry the original surface forward — a web retry must stay compress-only.
-    const platform = normalizePlatform(req.body?.platform ?? j.platform);
-    const content = normalizeContent(req.body?.content ?? j.content);
-    const device = normalizeDevice(req.body?.device, deviceProfile);
-    const network = normalizeNetwork(req.body?.network, Boolean(j.forceVp9));
+    const ctx = normalizeScenarioContext({
+      platform: req.body?.platform ?? job.platform,
+      content: req.body?.content ?? job.content,
+      network: req.body?.network,
+      device: req.body?.device,
+      deviceProfile,
+      forceVp9: Boolean(job.forceVp9),
+    });
     const restoreMethod = req.body?.restoreMethod
       ? String(req.body.restoreMethod)
-      : j.restoreMethod ?? undefined;
+      : job.restoreMethod ?? undefined;
 
     job.status = 'queued';
     job.progress = 35;
     job.error = undefined;
     await job.save();
 
-    const bullJob = await videoQueue.add(
-      'process',
-      {
-        jobId: String(job._id),
-        originalFilename: job.originalFilename,
-        originalSize: job.originalSize,
-        userId: job.userId ? String(job.userId) : null,
-        tier: job.tier || 'demo',
-        preferredModel: req.body?.model,
-        deviceProfile,
-        resumeFrom: 'restore',
-        compressedKey: job.compressedKey ?? undefined,
-        compressedSize: job.compressedSize ?? undefined,
-        codec: job.codec ?? undefined,
-        skipCompress: true,
-        mediaKind,
-        forceVp9: Boolean(j.forceVp9),
-        platform,
-        content,
-        device,
-        network,
-        restoreMethod,
-      },
-      { removeOnComplete: 100, removeOnFail: 50, priority }
-    );
+    const bullJob = await videoQueue.add('process', {
+      jobId: String(job._id),
+      originalFilename: job.originalFilename,
+      originalSize: job.originalSize,
+      userId: job.userId ? String(job.userId) : null,
+      tier: job.tier || 'demo',
+      preferredModel: req.body?.model,
+      deviceProfile,
+      resumeFrom: 'restore',
+      compressedKey: job.compressedKey ?? undefined,
+      compressedSize: job.compressedSize ?? undefined,
+      codec: job.codec ?? undefined,
+      skipCompress: true,
+      mediaKind: mediaKind as MediaKind,
+      forceVp9: Boolean(job.forceVp9),
+      platform: ctx.platform, content: ctx.content,
+      device: ctx.device, network: ctx.network, restoreMethod,
+    }, { removeOnComplete: 100, removeOnFail: 50, priority });
 
     job.bullJobId = String(bullJob.id);
     await job.save();
 
     return res.json({
-      success: true,
-      jobId: job._id,
-      status: 'queued',
-      resumeFrom: 'restore',
-      mediaKind,
-      platform,
-      priority,
-      message: promote
-        ? 'Restore retry queued at front'
-        : 'Restore retry queued (after new uploads unless promoted)',
+      success: true, jobId: job._id, status: 'queued', resumeFrom: 'restore',
+      mediaKind, platform: ctx.platform, priority,
+      message: promote ? 'Restore retry queued at front' : 'Restore retry queued (after new uploads unless promoted)',
     });
   },
 };

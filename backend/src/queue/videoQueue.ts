@@ -2,10 +2,9 @@ import { Queue } from 'bullmq';
 import IORedis from 'ioredis';
 import type { MediaKind } from '../config/mediaKinds';
 
-const connection = new IORedis(
-  process.env.REDIS_URL || 'redis://127.0.0.1:6379',
-  { maxRetriesPerRequest: null }
-);
+const connection = new IORedis(process.env.REDIS_URL || 'redis://127.0.0.1:6379', {
+  maxRetriesPerRequest: null,
+});
 
 export type Platform = 'web' | 'pwa' | 'tauri';
 export type DeviceTier = 'weak' | 'strong';
@@ -30,18 +29,13 @@ export type VideoJobData = {
   mediaKind?: MediaKind;
   mimeType?: string;
   forceVp9?: boolean;
-
-  /** Which surface submitted the job. Absent ⇒ 'web' ⇒ compression only. */
   platform?: Platform;
-  /** Content hint used by the shader advisor. */
   content?: ContentType;
-  /** Explicit Studio kernel choice: jinc | robidoux | fsr | esrgan | cugan. */
   restoreMethod?: string;
   network?: NetworkSpeed;
   device?: DeviceTier;
 };
 
-/** Unknown or absent platform is always the most restrictive one. */
 export function normalizePlatform(v: unknown): Platform {
   return v === 'pwa' || v === 'tauri' ? v : 'web';
 }
@@ -64,40 +58,39 @@ export function normalizeContent(v: unknown): ContentType | undefined {
   return v === 'video' || v === 'screen' || v === 'image' || v === 'other' ? v : undefined;
 }
 
+/** One call that normalises every routing input. Absent platform ⇒ web ⇒ compress-only. */
+export function normalizeScenarioContext(input: {
+  platform?: unknown;
+  content?: unknown;
+  network?: unknown;
+  device?: unknown;
+  deviceProfile?: Record<string, unknown> | null;
+  forceVp9?: boolean;
+}): { platform: Platform; content?: ContentType; network: NetworkSpeed; device: DeviceTier } {
+  return {
+    platform: normalizePlatform(input.platform),
+    content: normalizeContent(input.content),
+    network: normalizeNetwork(input.network, input.forceVp9),
+    device: normalizeDevice(input.device, input.deviceProfile),
+  };
+}
+
 export const videoQueue = new Queue<VideoJobData>('video-process', {
   connection,
-  defaultJobOptions: {
-    removeOnComplete: 100,
-    removeOnFail: 50,
-    attempts: 1,
-  },
+  defaultJobOptions: { removeOnComplete: 100, removeOnFail: 50, attempts: 1 },
 });
 
-export async function removeQueuedBullJobs(
-  processingJobId: string
-): Promise<number> {
+export async function removeQueuedBullJobs(processingJobId: string): Promise<number> {
   let removed = 0;
-  // 'prioritized' matters — jobs enqueued with a priority sit there on BullMQ v5+.
   const jobs = await videoQueue.getJobs(['waiting', 'delayed', 'prioritized']);
   for (const j of jobs) {
-    const data = j.data as VideoJobData;
-    if (data?.jobId === processingJobId) {
-      try {
-        await j.remove();
-        removed += 1;
-      } catch {
-        /* ignore */
-      }
+    if ((j.data as VideoJobData)?.jobId === processingJobId) {
+      try { await j.remove(); removed += 1; } catch { /* ignore */ }
     }
   }
   return removed;
 }
 
-export async function enqueueMediaJob(
-  data: VideoJobData,
-  opts?: { priority?: number }
-) {
-  return videoQueue.add('process', data, {
-    priority: opts?.priority ?? 5,
-  });
+export async function enqueueMediaJob(data: VideoJobData, opts?: { priority?: number }) {
+  return videoQueue.add('process', data, { priority: opts?.priority ?? 5 });
 }
