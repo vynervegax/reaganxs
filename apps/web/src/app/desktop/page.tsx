@@ -645,7 +645,7 @@ function ensureMid(ctx: WebGL2RenderingContext, w: number, h: number) {
 
 /** Runs a kernel and returns the GL canvas, valid until the next call. */
 function applyShader(
-  id: ShaderId, src: TexImageSource, sw: number, sh: number,
+  id: ShaderId, src: CanvasImageSource, sw: number, sh: number,
   opts: { width: number; height: number; sharpen: number; antiring: number }
 ): HTMLCanvasElement | null {
   const ctx = glContext();
@@ -662,7 +662,7 @@ function applyShader(
   if (glCanvas.width !== w) glCanvas.width = w;
   if (glCanvas.height !== h) glCanvas.height = h;
 
-  const tex = uploadTex(ctx, src, sw, sh);
+  const tex = uploadTex(ctx, src as TexImageSource, sw, sh);
   if (!tex) return null;
 
   if (id !== 'fsr') {
