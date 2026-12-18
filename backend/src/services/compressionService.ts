@@ -5,11 +5,11 @@ import { COMPRESS } from '../config/constants';
 import type { Priority } from '../core/policy';
 
 const AV1_TIMEOUT_MS = 60 * 60 * 1000;
-const AV1_TIMEOUT_LARGE_MS = 90 * 60 * 1000;
+const AV1_TIMEOUT_LARGE_MS = 100 * 60 * 1000;
 const AV1_TIMEOUT_HUGE_MS = 150 * 60 * 1000;
-const VP9_TIMEOUT_MS = 10 * 60 * 1000;
+const VP9_TIMEOUT_MS = 8 * 60 * 1000;
 const VP9_TIMEOUT_LARGE_MS = 90 * 60 * 1000;
-const VP9_TIMEOUT_HUGE_MS = 150 * 60 * 1000;
+const VP9_TIMEOUT_HUGE_MS = 120 * 60 * 1000;
 
 const LARGE_MB = 500;
 const HUGE_MB = 1000;
@@ -52,18 +52,29 @@ export type CompressResult = {
   decision: CompressionDecision;
 };
 
+// Higher preset = faster encode (SVT-AV1: 0 slowest, 13 fastest)
 function av1PresetFor(mb: number, priority: Priority = 'balanced'): number {
-  if (mb >= HUGE_MB) return priority === 'quality' ? 9 : 11;
-  if (mb >= LARGE_MB) return priority === 'quality' ? 8 : 10;
-  if (priority === 'speed') return 11;
-  if (priority === 'quality') return 5;
-  return 8;
+  if (priority === 'speed') {
+    if (mb >= HUGE_MB) return 12;
+    if (mb >= LARGE_MB) return 11;
+    return 10;
+  }
+  if (priority === 'quality') {
+    if (mb >= HUGE_MB) return 9;
+    if (mb >= LARGE_MB) return 8;
+    return 6;
+  }
+  // balanced / default — still biased toward speed
+  if (mb >= HUGE_MB) return 11;
+  if (mb >= LARGE_MB) return 10;
+  return 9;
 }
 
+// Milder CRF (lower number = higher quality). Web gets an extra -2.
 function av1CrfFor(mb: number, priority: Priority = 'balanced'): number {
-  const base = priority === 'speed' ? 34 : priority === 'quality' ? 26 : 30;
-  if (mb >= HUGE_MB) return Math.min(40, base + 4);
-  if (mb >= LARGE_MB) return Math.min(38, base + 2);
+  const base = priority === 'speed' ? 32 : priority === 'quality' ? 26 : 28;
+  if (mb >= HUGE_MB) return Math.min(36, base + 2);
+  if (mb >= LARGE_MB) return Math.min(34, base + 1);
   return base;
 }
 
@@ -233,8 +244,8 @@ export const compressionService = {
       notes.push('AV1 failed, fell back to VP9');
     }
 
-    const vp9Crf = mb >= HUGE_MB ? '32' : mb >= LARGE_MB ? '30' : '28';
-    const cpuUsed = mb >= HUGE_MB ? '7' : '6';
+    const vp9Crf = mb >= HUGE_MB ? '34' : mb >= LARGE_MB ? '32' : '30';
+    const cpuUsed = mb >= HUGE_MB ? '8' : '7';
 
     await run(
       [
