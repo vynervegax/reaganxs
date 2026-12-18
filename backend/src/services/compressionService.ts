@@ -4,12 +4,12 @@ import path from 'path';
 import { COMPRESS } from '../config/constants';
 import type { Priority } from '../core/policy';
 
-const AV1_TIMEOUT_MS = 60 * 60 * 1000;
-const AV1_TIMEOUT_LARGE_MS = 100 * 60 * 1000;
-const AV1_TIMEOUT_HUGE_MS = 150 * 60 * 1000;
-const VP9_TIMEOUT_MS = 8 * 60 * 1000;
-const VP9_TIMEOUT_LARGE_MS = 90 * 60 * 1000;
-const VP9_TIMEOUT_HUGE_MS = 120 * 60 * 1000;
+const AV1_TIMEOUT_MS = 40 * 60 * 1000;
+const AV1_TIMEOUT_LARGE_MS = 60 * 60 * 1000;
+const AV1_TIMEOUT_HUGE_MS = 100 * 60 * 1000;
+const VP9_TIMEOUT_MS = 6 * 60 * 1000;
+const VP9_TIMEOUT_LARGE_MS = 45 * 60 * 1000;
+const VP9_TIMEOUT_HUGE_MS = 90 * 60 * 1000;
 
 const LARGE_MB = 500;
 const HUGE_MB = 1000;
@@ -52,29 +52,30 @@ export type CompressResult = {
   decision: CompressionDecision;
 };
 
-// Higher preset = faster encode (SVT-AV1: 0 slowest, 13 fastest)
+// Higher preset = faster (SVT-AV1: 0 slowest/best, 13 fastest).
+// Quality is held by keeping CRF mild.
 function av1PresetFor(mb: number, priority: Priority = 'balanced'): number {
   if (priority === 'speed') {
-    if (mb >= HUGE_MB) return 11;
-    if (mb >= LARGE_MB) return 10;
-    return 9;
+    if (mb >= HUGE_MB) return 13;
+    if (mb >= LARGE_MB) return 12;
+    return 11;
   }
   if (priority === 'quality') {
-    if (mb >= HUGE_MB) return 7;
-    if (mb >= LARGE_MB) return 6;
-    return 5;
+    if (mb >= HUGE_MB) return 10;
+    if (mb >= LARGE_MB) return 9;
+    return 8;
   }
-  // balanced — shifted toward better quality
-  if (mb >= HUGE_MB) return 8;
-  if (mb >= LARGE_MB) return 7;
-  return 6;
+  // balanced — fast by default, quality held by CRF
+  if (mb >= HUGE_MB) return 12;
+  if (mb >= LARGE_MB) return 11;
+  return 10;
 }
 
-// Milder CRF for better quality
+// Mild CRF keeps quality. Web gets an extra −2.
 function av1CrfFor(mb: number, priority: Priority = 'balanced'): number {
-  const base = priority === 'speed' ? 30 : priority === 'quality' ? 24 : 26;
-  if (mb >= HUGE_MB) return Math.min(32, base + 2);
-  if (mb >= LARGE_MB) return Math.min(30, base + 1);
+  const base = priority === 'speed' ? 32 : priority === 'quality' ? 26 : 28;
+  if (mb >= HUGE_MB) return Math.min(36, base + 2);
+  if (mb >= LARGE_MB) return Math.min(34, base + 1);
   return base;
 }
 
@@ -91,7 +92,6 @@ export function decideCompression(opts: {
   let crf = av1CrfFor(opts.sizeMB, priority);
   const preset = av1PresetFor(opts.sizeMB, priority);
 
-  // Web has no restore → milder CRF
   if (opts.platform === 'web') {
     crf = Math.max(24, crf - 2);
   }
