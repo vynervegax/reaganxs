@@ -55,26 +55,26 @@ export type CompressResult = {
 // Higher preset = faster encode (SVT-AV1: 0 slowest, 13 fastest)
 function av1PresetFor(mb: number, priority: Priority = 'balanced'): number {
   if (priority === 'speed') {
-    if (mb >= HUGE_MB) return 12;
-    if (mb >= LARGE_MB) return 11;
-    return 10;
+    if (mb >= HUGE_MB) return 11;
+    if (mb >= LARGE_MB) return 10;
+    return 9;
   }
   if (priority === 'quality') {
-    if (mb >= HUGE_MB) return 9;
-    if (mb >= LARGE_MB) return 8;
-    return 6;
+    if (mb >= HUGE_MB) return 7;
+    if (mb >= LARGE_MB) return 6;
+    return 5;
   }
-  // balanced / default — still biased toward speed
-  if (mb >= HUGE_MB) return 11;
-  if (mb >= LARGE_MB) return 10;
-  return 9;
+  // balanced — shifted toward better quality
+  if (mb >= HUGE_MB) return 8;
+  if (mb >= LARGE_MB) return 7;
+  return 6;
 }
 
-// Milder CRF (lower number = higher quality). Web gets an extra -2.
+// Milder CRF for better quality
 function av1CrfFor(mb: number, priority: Priority = 'balanced'): number {
-  const base = priority === 'speed' ? 32 : priority === 'quality' ? 26 : 28;
-  if (mb >= HUGE_MB) return Math.min(36, base + 2);
-  if (mb >= LARGE_MB) return Math.min(34, base + 1);
+  const base = priority === 'speed' ? 30 : priority === 'quality' ? 24 : 26;
+  if (mb >= HUGE_MB) return Math.min(32, base + 2);
+  if (mb >= LARGE_MB) return Math.min(30, base + 1);
   return base;
 }
 
