@@ -6,23 +6,24 @@ import {
   type CSSProperties, type PointerEvent as RPointerEvent,
 } from 'react';
 import {
-  createStudioPipeline,
-  type StudioPipeline,
-  type PipelineParams,
-  type PipelineMode,
+  createStudioPipeline, DecodePool, FAST_DEFAULTS,
+  type StudioPipeline, type ChainParams, type PipelineMode, type ShaderId,
 } from './useStudioPipeline';
 
 /* ══════════════════════════════════════════════════════════════════════════
-   Restoration is carried by three real WebGL2 kernels: EWA-RobidouxSharp,
-   EWA-Robidoux and FSR 1.0 (EASU → RCAS). Real-ESRGAN and Real-CUGAN hold the
-   two neural slots as declared placeholders until weights ship.
+   Desktop PWA only. Nothing here calls the backend compression service —
+   the web pipeline is untouched.
 
-   All frame processing runs through createStudioPipeline(): a Worker driving
-   OffscreenCanvas + WebGL2, falling back to the identical processor on the main
-   thread. Preview, offline export, live capture and stills share it, so the
-   comparison you drag is the file you download.
+   Restoration is three real WebGL2 kernels: EWA-RobidouxSharp, EWA-Robidoux
+   and FSR 1.0 (EASU → RCAS). Real-ESRGAN and Real-CUGAN hold the neural slots
+   as declared placeholders until weights ship.
 
-   OFFLINE  seek → pipeline(frame i+1) while encoding frame i → VideoFrame(i/fps)
+   All frame work goes through createStudioPipeline(): a Worker on an
+   OffscreenCanvas with the whole chain fused into shaders, falling back to
+   band-split workers or the main thread. Preview, offline export, live
+   capture and stills share it, so what you compare is what you download.
+
+   OFFLINE  DecodePool primes lane k+1 while lane k renders → VideoFrame(i/fps)
    LIVE     canvas.captureStream + MediaRecorder (realtime fallback)
    AV1 first, VP9 only fallback. VP8 and H.264 are never selected.
    ══════════════════════════════════════════════════════════════════════════ */
@@ -47,7 +48,6 @@ function audioDecodeBudget(): number {
 
 /* ── engines ─────────────────────────────────────────────────────────────── */
 
-type ShaderId = 'robidouxsharp' | 'robidoux' | 'fsr';
 type NeuralId = 'esrgan' | 'cugan';
 type EngineId = ShaderId | NeuralId;
 
@@ -78,7 +78,7 @@ const ENGINES: readonly EngineSpec[] = [
     name: 'FSR 1.0',
     family: 'EASU → RCAS',
     note: 'Edge-directed upsample then robust contrast sharpen.',
-    detail: 'EASU builds an anisotropic lanczos2 kernel oriented by the local luma gradient, then RCAS sharpens without halos. Excels at drawn line-art, UI and text.',
+    detail: 'EASU builds an anisotropic lanczos2 kernel oriented by the local luma gradient, then RCAS sharpens without halos. Two draw calls, the cheapest restoring path — the default.',
     live: true, speed: 96, quality: 84, accent: '#a3e635',
   },
   {
@@ -100,7 +100,7 @@ const ENGINES: readonly EngineSpec[] = [
 ] as const;
 
 const SHADERS = ENGINES.filter((e) => e.live);
-const DEFAULT_SHADER: ShaderId = 'robidouxsharp';
+const DEFAULT_SHADER: ShaderId = FAST_DEFAULTS.shader;
 
 function isShaderId(v: unknown): v is ShaderId {
   return v === 'robidouxsharp' || v === 'robidoux' || v === 'fsr';
@@ -130,6 +130,7 @@ type Params = {
   speed: 0.25 | 0.5 | 1 | 1.5 | 2 | 4;
   audio: boolean; monitor: boolean;
   exportMode: ExportMode; qualityMode: QualityMode;
+  decodeLanes: number;
 };
 
 type View = { split: number; zoom: number; grid: boolean; checker: boolean; panX: number; panY: number };
@@ -162,18 +163,28 @@ type HistoryItem = {
 type UserPreset = { id: string; name: string; patch: Partial<Params> };
 
 const DEFAULT_PARAMS: Params = {
-  shader: DEFAULT_SHADER, doRestore: true, antiring: 80, scale: 2,
-  denoise: 22, deband: 18, contrast: 4, saturation: 5, sharpen: 34, grain: 0,
+  shader: FAST_DEFAULTS.shader,
+  doRestore: FAST_DEFAULTS.doRestore,
+  antiring: FAST_DEFAULTS.antiring,
+  scale: 2,
+  denoise: FAST_DEFAULTS.denoise,
+  deband: FAST_DEFAULTS.deband,
+  contrast: FAST_DEFAULTS.contrast,
+  saturation: FAST_DEFAULTS.saturation,
+  sharpen: FAST_DEFAULTS.sharpen,
+  grain: FAST_DEFAULTS.grain,
   format: 'webp', quality: 88, optimize: true,
-  codec: 'av1', fps: 30, rateMode: 'bitrate', bitrate: 8, targetMB: 25,
-  resolution: 720, maxSide: 2560, speed: 1,
+  codec: 'av1', fps: FAST_DEFAULTS.fps, rateMode: 'bitrate',
+  bitrate: FAST_DEFAULTS.bitrate, targetMB: 25,
+  resolution: FAST_DEFAULTS.resolution, maxSide: FAST_DEFAULTS.maxSide, speed: 1,
   audio: true, monitor: false,
-  exportMode: 'offline', qualityMode: 'balanced',
+  exportMode: FAST_DEFAULTS.exportMode, qualityMode: FAST_DEFAULTS.qualityMode,
+  decodeLanes: FAST_DEFAULTS.decodeLanes,
 };
 
 const DEFAULT_VIEW: View = { split: 50, zoom: 1, grid: false, checker: true, panX: 0, panY: 0 };
 
-function pipelineParams(p: Params): PipelineParams {
+function chainOf(p: Params): ChainParams {
   return {
     shader: p.shader, doRestore: p.doRestore, antiring: p.antiring,
     denoise: p.denoise, deband: p.deband, contrast: p.contrast,
@@ -183,12 +194,12 @@ function pipelineParams(p: Params): PipelineParams {
 
 function modeSettings(mode: QualityMode): Partial<Params> {
   if (mode === 'speed') {
-    return { resolution: 720, fps: 24, bitrate: 4, denoise: 0, sharpen: 0, deband: 6, grain: 0, contrast: 0, saturation: 0, exportMode: 'live', shader: 'fsr' };
+    return { resolution: 720, fps: 24, bitrate: 4, denoise: 0, sharpen: 0, deband: 6, grain: 0, contrast: 0, saturation: 0, shader: 'fsr', exportMode: 'live' };
   }
   if (mode === 'performance') {
-    return { resolution: 1080, fps: 30, bitrate: 14, denoise: 28, sharpen: 40, deband: 22, exportMode: 'offline', shader: 'robidouxsharp' };
+    return { resolution: 1080, fps: 30, bitrate: 14, denoise: 24, sharpen: 38, deband: 20, shader: 'robidouxsharp', exportMode: 'offline' };
   }
-  return { resolution: 720, fps: 30, bitrate: 6, denoise: 10, sharpen: 18, deband: 10, grain: 0, contrast: 2, saturation: 2, exportMode: 'offline' };
+  return { resolution: 720, fps: 30, bitrate: 6, denoise: 0, sharpen: 18, deband: 8, grain: 0, contrast: 2, saturation: 2, shader: 'fsr', exportMode: 'offline' };
 }
 
 const LOOK_PRESETS: { id: string; name: string; hint: string; patch: Partial<Params> }[] = [
@@ -197,12 +208,12 @@ const LOOK_PRESETS: { id: string; name: string; hint: string; patch: Partial<Par
   { id: 'lineart', name: 'Line art', hint: 'Anime, flat regions, hard edges', patch: { shader: 'fsr', antiring: 75, denoise: 26, deband: 30, contrast: 6, saturation: 10, sharpen: 48, grain: 0 } },
   { id: 'screen', name: 'Screen / text', hint: 'Preserve glyphs, kill banding', patch: { shader: 'fsr', antiring: 90, denoise: 0, deband: 46, contrast: 3, saturation: 0, sharpen: 62, grain: 0 } },
   { id: 'film', name: 'Film grain', hint: 'Soft grade, synthetic grain', patch: { shader: 'robidoux', antiring: 65, denoise: 30, deband: 22, contrast: 9, saturation: -6, sharpen: 22, grain: 26 } },
-  { id: 'motion', name: 'Smooth motion', hint: 'Cheap chain, 60 fps headroom', patch: { shader: 'fsr', denoise: 12, deband: 10, contrast: 2, saturation: 3, sharpen: 0, grain: 0, resolution: 720, fps: 60 } },
+  { id: 'motion', name: 'Smooth motion', hint: 'Cheapest chain, 60 fps headroom', patch: { shader: 'fsr', denoise: 0, deband: 6, contrast: 2, saturation: 3, sharpen: 0, grain: 0, resolution: 720, fps: 60 } },
   { id: 'archive', name: 'Archive master', hint: 'Source resolution, high bitrate', patch: { shader: 'robidouxsharp', antiring: 88, denoise: 10, deband: 14, contrast: 0, saturation: 0, sharpen: 16, grain: 0, resolution: 'source', maxSide: 3840, bitrate: 32, rateMode: 'bitrate' } },
   { id: 'neutral', name: 'Neutral', hint: 'Resample only, no shaping', patch: { denoise: 0, deband: 0, contrast: 0, saturation: 0, sharpen: 0, grain: 0 } },
 ];
 
-const STAGES = ['decode', 'shader', 'denoise', 'deband', 'grade', 'sharpen', 'grain', 'encode'] as const;
+const STAGES = ['decode', 'shader', 'grade', 'sharpen', 'encode'] as const;
 
 const ACCEPT = [
   'video/*', 'image/*',
@@ -316,47 +327,14 @@ function effectiveBitrate(p: Params, span: number) {
   }
   return Math.round(p.bitrate * 1_000_000);
 }
-function webScenarioFor(mb: number, demo: boolean) {
-  if (demo) return { id: 10, codec: 'vp9', crf: 40, preset: 8 };
-  if (mb < 50) return { id: 6, codec: 'av1', crf: 32, preset: 4 };
-  if (mb <= 200) return { id: 7, codec: 'av1', crf: 34, preset: 5 };
-  return { id: 8, codec: 'av1', crf: 36, preset: 6 };
+function chartNoise(i: number) {
+  let x = (i ^ 0x9e3779b9) >>> 0;
+  x = Math.imul(x ^ (x >>> 15), 0x85ebca6b) >>> 0;
+  x = Math.imul(x ^ (x >>> 13), 0xc2b2ae35) >>> 0;
+  return (((x ^ (x >>> 16)) >>> 0) / 4294967295) - 0.5;
 }
-
-/* ── sound ───────────────────────────────────────────────────────────────── */
-
-class Sfx {
-  private ctx: AudioContext | null = null;
-  muted = false;
-  private ensure() {
-    if (typeof window === 'undefined') return null;
-    try {
-      if (!this.ctx) {
-        const C = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-        if (!C) return null;
-        this.ctx = new C();
-      }
-      if (this.ctx.state === 'suspended') void this.ctx.resume();
-      return this.ctx;
-    } catch { return null; }
-  }
-  tone(f: number, d = 0.07, t: OscillatorType = 'sine', g = 0.024) {
-    if (this.muted) return;
-    const c = this.ensure(); if (!c) return;
-    const now = c.currentTime, o = c.createOscillator(), gain = c.createGain();
-    o.type = t; o.frequency.setValueAtTime(f, now);
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(g, now + 0.008);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + d);
-    o.connect(gain); gain.connect(c.destination);
-    o.start(now); o.stop(now + d + 0.03);
-  }
-  tick() { this.tone(1180, 0.03, 'square', 0.01); }
-  select() { this.tone(660, 0.07, 'triangle', 0.02); }
-  open() { this.tone(392, 0.08, 'sine', 0.022); setTimeout(() => this.tone(587, 0.09, 'sine', 0.018), 55); }
-  success() { [523, 659, 784, 1046].forEach((f, i) => setTimeout(() => this.tone(f, 0.22, 'triangle', 0.019), i * 72)); }
-  fail() { this.tone(196, 0.2, 'sawtooth', 0.017); setTimeout(() => this.tone(147, 0.26, 'sine', 0.017), 85); }
-  close() { this.ctx?.close().catch(() => undefined); this.ctx = null; }
+function canvasToBlob(c: HTMLCanvasElement, type: string, q: number): Promise<Blob> {
+  return new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('Encode failed'))), type, q));
 }
 
 /* ── EBML / WebM muxer ───────────────────────────────────────────────────── */
@@ -526,25 +504,7 @@ async function validateWebM(blob: Blob, w: number, expectDur: number) {
   return ok;
 }
 
-function canvasToBlob(c: HTMLCanvasElement, type: string, q: number): Promise<Blob> {
-  return new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('Encode failed'))), type, q));
-}
-
-function drawScaled(ctx: CanvasRenderingContext2D, src: CanvasImageSource, sw: number, sh: number, tw: number, th: number) {
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-  ctx.clearRect(0, 0, tw, th);
-  ctx.drawImage(src, 0, 0, tw, th);
-}
-
 /* ── test chart ──────────────────────────────────────────────────────────── */
-
-function chartNoise(i: number) {
-  let x = (i ^ 0x9e3779b9) >>> 0;
-  x = Math.imul(x ^ (x >>> 15), 0x85ebca6b) >>> 0;
-  x = Math.imul(x ^ (x >>> 13), 0xc2b2ae35) >>> 0;
-  return (((x ^ (x >>> 16)) >>> 0) / 4294967295) - 0.5;
-}
 
 async function makeTestChart(): Promise<Blob> {
   const S = 620;
@@ -648,11 +608,9 @@ const IcoStepFwd = svg(<><path d="M6 5.5v13L15.5 12Z" /><path d="M18 5.5v13" /><
 const IcoIn = svg(<><path d="M4 4v16" /><path d="M9 12h11M15 8l4 4-4 4" /></>);
 const IcoOutPoint = svg(<><path d="M20 4v16" /><path d="M4 12h11M11 8l4 4-4 4" /></>);
 const IcoScissors = svg(<><circle cx="6" cy="6" r="2.5" /><circle cx="6" cy="18" r="2.5" /><path d="M8.2 7.6 20 18M8.2 16.4 20 6" /></>);
-const IcoGauge = svg(<><path d="M4 18a8 8 0 1 1 16 0" /><path d="M12 18 16 11" /><circle cx="12" cy="18" r="1.4" fill="currentColor" /></>);
 const IcoSave = svg(<><path d="M5 4.5h11L19.5 8v11a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1.5 0 0 1 4.5 19V6A1.5 1.5 0 0 1 6 4.5Z" /><path d="M8 4.5v5h7v-5M8 20.5v-6h8v6" /></>);
 const IcoClock = svg(<><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></>);
 const IcoLayers = svg(<><path d="m12 3 8.5 4.5L12 12 3.5 7.5Z" /><path d="m3.5 12 8.5 4.5L20.5 12" /><path d="m3.5 16.5 8.5 4.5 8.5-4.5" /></>);
-const IcoSoon = svg(<><circle cx="12" cy="12" r="8.5" /><path d="M12 8v4l2.5 1.5" /><path d="M4.5 4.5 19.5 19.5" /></>);
 const IcoWorker = svg(<><rect x="3.5" y="6" width="17" height="12" rx="2" /><path d="M7 10h4M7 14h7M15 10h2" /></>);
 
 /* ── ambient ─────────────────────────────────────────────────────────────── */
@@ -817,10 +775,10 @@ function Meter({ value, accent, label, muted }: { value: number; accent: string;
 
 /* ── lock screen ─────────────────────────────────────────────────────────── */
 
-function LockScreen({ onSession, sfx, muted, onMute, standalone, installReady, onInstall, caps, shaders }: {
+function LockScreen({ onSession, sfx, muted, onMute, standalone, installReady, onInstall, caps }: {
   onSession: (s: Session) => void; sfx: Sfx; muted: boolean; onMute: () => void;
   standalone: boolean; installReady: boolean; onInstall: () => void;
-  caps: { av1: string | null; vp9: string | null; webcodecs: boolean }; shaders: boolean;
+  caps: { av1: string | null; vp9: string | null; webcodecs: boolean };
 }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -869,7 +827,7 @@ function LockScreen({ onSession, sfx, muted, onMute, standalone, installReady, o
           <span className="h-2.5 w-2.5 rounded-full bg-[#a3e635]/80" />
         </div>
         <span className="ml-1 text-[12px] font-semibold tracking-tight">Reagan<span className="text-[#c084fc]">XS</span> Studio</span>
-        <Chip tone="lime"><IcoLayers size={10} /> GPU KERNELS</Chip>
+        <Chip tone="lime"><IcoWorker size={10} /> OFF-THREAD</Chip>
         <div className="ml-auto flex items-center gap-2">
           {installReady && !standalone ? (
             <button type="button" onClick={onInstall}
@@ -890,23 +848,21 @@ function LockScreen({ onSession, sfx, muted, onMute, standalone, installReady, o
             <div className="space-y-4">
               <Chip tone="violet"><IcoLock size={11} /> PREMIUM GATE</Chip>
               <h1 className="text-[40px] font-semibold leading-[1.05] tracking-tight sm:text-[52px]">
-                Three kernels.
+                Two draw calls.
                 <br />
-                <span className="bg-gradient-to-r from-[#f97316] via-[#e879f9] to-[#22d3ee] bg-clip-text text-transparent">Off the main thread.</span>
+                <span className="bg-gradient-to-r from-[#f97316] via-[#e879f9] to-[#22d3ee] bg-clip-text text-transparent">Zero pixel readback.</span>
               </h1>
               <p className="max-w-lg text-[15px] leading-relaxed text-[#c9b3a3]">
-                Restoration runs on <strong className="text-[#f7ece4]">EWA-RobidouxSharp</strong>,{' '}
-                <strong className="text-[#f7ece4]">EWA-Robidoux</strong> and{' '}
-                <strong className="text-[#f7ece4]">FSR 1.0</strong> — real WebGL2 shaders compiled
-                inside a Worker on an OffscreenCanvas, so the interface never stalls while frames
-                render. Real-ESRGAN and Real-CUGAN hold the two neural slots until weights ship.
-                AV1 first, VP9 fallback, Opus audio. Nothing is uploaded.
+                The whole restoration chain is fused into WebGL2 shaders inside a Worker, so
+                the interface never stalls. Three video lanes seek in parallel while the GPU
+                renders. <strong className="text-[#f7ece4]">AV1 first, VP9 fallback</strong>,
+                Opus audio, never VP8 or H.264. Nothing is uploaded.
               </p>
             </div>
             <div className="grid gap-2.5 sm:grid-cols-2">
               {[
-                { i: <IcoWorker size={15} />, t: 'Worker pipeline', d: 'OffscreenCanvas prepares frame i+1 while frame i encodes' },
-                { i: <IcoLayers size={15} />, t: shaders ? 'Kernels compiled' : 'Canvas fallback', d: shaders ? 'RobidouxSharp · Robidoux · EASU + RCAS' : 'WebGL2 unavailable — high-quality resample used' },
+                { i: <IcoWorker size={15} />, t: 'Fused GPU chain', d: 'Denoise · resample · grade · sharpen in 1–3 passes' },
+                { i: <IcoLayers size={15} />, t: 'Parallel decode', d: `${FAST_DEFAULTS.decodeLanes} lanes seek ahead of the encoder` },
                 { i: <IcoClock size={15} />, t: 'No duplicated frames', d: 'Offline render · exact 1/fps timestamps' },
                 { i: <IcoChip size={15} />, t: caps.webcodecs ? 'WebCodecs ready' : 'Recorder fallback', d: caps.av1 ? `AV1 · ${caps.av1}` : caps.vp9 ? 'VP9 ready' : 'No encoder in this browser' },
               ].map((f) => (
@@ -976,7 +932,7 @@ function LockScreen({ onSession, sfx, muted, onMute, standalone, installReady, o
                 Explore a local demo session
               </button>
               <p className="mt-2.5 text-center text-[10.5px] leading-snug text-[#6d5a4e]">
-                Demo has the same kernels and the same unrestricted pipeline. No account, no upload.
+                Demo has the same pipeline. No account, no upload.
               </p>
             </div>
           </div>
@@ -1021,14 +977,14 @@ export default function DesktopStudioPage() {
   const [time, setTime] = useState(0);
   const [trimIn, setTrimIn] = useState(0);
   const [trimOut, setTrimOut] = useState(0);
-  const [renderFps, setRenderFps] = useState(0);
-  const [frameMs, setFrameMs] = useState(0);
-  const [liveShader, setLiveShader] = useState<string | null>(null);
   const [slotNote, setSlotNote] = useState<EngineId | null>(null);
 
-  const [caps, setCaps] = useState({ av1: null as string | null, vp9: null as string | null, webcodecs: false });
   const [pipeMode, setPipeMode] = useState<PipelineMode>('main');
-  const [pipeAccel, setPipeAccel] = useState(false);
+  const [pipeLanes, setPipeLanes] = useState(1);
+  const [pipeStats, setPipeStats] = useState({ passes: 0, msPerFrame: 0, shed: 0, frames: 0 });
+  const [seekMs, setSeekMs] = useState(0);
+
+  const [caps, setCaps] = useState({ av1: null as string | null, vp9: null as string | null, webcodecs: false });
 
   const [job, setJob] = useState<Job>({
     status: 'idle', phase: '', stage: '', progress: 0, elapsed: 0, error: null, notice: null,
@@ -1050,6 +1006,7 @@ export default function DesktopStudioPage() {
   const workCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const hiddenVideoRef = useRef<HTMLVideoElement | null>(null);
   const pipeRef = useRef<StudioPipeline | null>(null);
+  const decodeRef = useRef<DecodePool | null>(null);
 
   const jobTimer = useRef<number | null>(null);
   const resultUrlRef = useRef<string | null>(null);
@@ -1085,16 +1042,35 @@ export default function DesktopStudioPage() {
   /* ── pipeline lifecycle ── */
   useEffect(() => {
     if (!booted || !session) return;
-    const pipe = createStudioPipeline(pipelineParams(paramsRef.current), (m, a) => {
-      setPipeMode(m); setPipeAccel(a);
+    const pipe = createStudioPipeline(chainOf(paramsRef.current), {
+      budgetFps: paramsRef.current.fps,
+      bandLanes: FAST_DEFAULTS.bandLanes,
+      onMode: (m, l) => { setPipeMode(m); setPipeLanes(l); },
     });
     pipeRef.current = pipe;
-    return () => { pipe.dispose(); pipeRef.current = null; };
+    const iv = window.setInterval(() => {
+      const s = pipe.stats;
+      setPipeStats({ passes: s.passes, msPerFrame: s.msPerFrame, shed: s.shed, frames: s.frames });
+      setSeekMs(decodeRef.current?.lastSeekMs ?? 0);
+    }, 700);
+    return () => { window.clearInterval(iv); pipe.dispose(); pipeRef.current = null; };
   }, [booted, session]);
 
+  useEffect(() => { pipeRef.current?.setParams(chainOf(params)); }, [params]);
+  useEffect(() => { pipeRef.current?.setBudget(params.fps); }, [params.fps]);
+
+  /* ── decode pool per video source ── */
   useEffect(() => {
-    pipeRef.current?.setParams(pipelineParams(params));
-  }, [params]);
+    if (!source || source.kind !== 'video') {
+      decodeRef.current?.dispose(hiddenVideoRef.current);
+      decodeRef.current = null;
+      return;
+    }
+    const pool = new DecodePool(source.url, paramsRef.current.decodeLanes, hiddenVideoRef.current);
+    decodeRef.current = pool;
+    void pool.warm();
+    return () => { pool.dispose(hiddenVideoRef.current); decodeRef.current = null; };
+  }, [source]);
 
   const previewDims = useCallback((src: Source) => {
     const t = targetDims(src, paramsRef.current);
@@ -1105,14 +1081,14 @@ export default function DesktopStudioPage() {
   /* boot */
   useEffect(() => {
     const st = readJSON(PARAMS_KEY, DEFAULT_PARAMS);
-    const legacy = (st as unknown as { restoreMethod?: string }).restoreMethod;
     setParams({
       ...st,
-      shader: isShaderId(st.shader) ? st.shader : isShaderId(legacy) ? legacy : DEFAULT_SHADER,
+      shader: isShaderId(st.shader) ? st.shader : DEFAULT_SHADER,
       codec: st.codec === 'vp9' ? 'vp9' : 'av1',
       exportMode: st.exportMode === 'live' ? 'live' : 'offline',
       qualityMode: (['speed', 'balanced', 'performance'] as QualityMode[]).includes(st.qualityMode) ? st.qualityMode : 'balanced',
-      antiring: typeof st.antiring === 'number' ? clamp(st.antiring, 0, 100) : 80,
+      antiring: typeof st.antiring === 'number' ? clamp(st.antiring, 0, 100) : 70,
+      decodeLanes: typeof st.decodeLanes === 'number' ? clamp(Math.round(st.decodeLanes), 1, 4) : FAST_DEFAULTS.decodeLanes,
     });
     setView(readJSON(VIEW_KEY, DEFAULT_VIEW));
     try { const r = localStorage.getItem(HISTORY_KEY); if (r) setHistory(JSON.parse(r)); } catch { /* ignore */ }
@@ -1317,27 +1293,12 @@ export default function DesktopStudioPage() {
   useEffect(() => {
     if (!source || !session) return;
     let stop = false;
-    let frames = 0, mark = performance.now(), acc = 0;
     let lastT = -1, lastSig = '';
 
     const sig = () => {
       const p = paramsRef.current;
       return [p.shader, p.doRestore, p.antiring, p.denoise, p.deband, p.contrast,
         p.saturation, p.sharpen, p.grain, p.scale, p.resolution, p.maxSide].join('|');
-    };
-
-    const paint = (raw: ImageBitmap | HTMLVideoElement, out: ImageBitmap, rw: number, rh: number) => {
-      const b = beforeRef.current, a = afterRef.current;
-      if (!b || !a) return;
-      const { w, h } = previewDims(source);
-      if (b.width !== w) { b.width = w; b.height = h; }
-      if (a.width !== w) { a.width = w; a.height = h; }
-      const bc = b.getContext('2d');
-      const ac = a.getContext('2d');
-      if (!bc || !ac) return;
-      drawScaled(bc, raw as CanvasImageSource, rw, rh, w, h);
-      ac.clearRect(0, 0, w, h);
-      ac.drawImage(out, 0, 0, w, h);
     };
 
     const loop = async () => {
@@ -1359,19 +1320,29 @@ export default function DesktopStudioPage() {
         lastT = t; lastSig = s;
 
         const { w, h } = previewDims(source);
-        const t0 = performance.now();
         let raw: ImageBitmap | null = null;
         try {
           raw = isVid ? await createImageBitmap(v!) : await createImageBitmap(source.bitmap!);
           if (stop) { raw.close(); break; }
-          const out = await pipe.run(raw, w, h, Math.floor(t * 60));
+          const out = await pipe.process(raw, w, h, Math.floor(t * 60));
           raw = null;
           if (stop) { out.close(); break; }
-          paint(isVid ? v! : source.bitmap!, out, isVid ? source.width : source.bitmap!.width, isVid ? source.height : source.bitmap!.height);
+
+          const b = beforeRef.current, a = afterRef.current;
+          if (b && a) {
+            if (b.width !== w) { b.width = w; b.height = h; }
+            if (a.width !== w) { a.width = w; a.height = h; }
+            const bc = b.getContext('2d'), ac = a.getContext('2d');
+            if (bc && ac) {
+              bc.imageSmoothingEnabled = true;
+              bc.imageSmoothingQuality = 'high';
+              bc.clearRect(0, 0, w, h);
+              bc.drawImage(isVid ? v! : source.bitmap!, 0, 0, w, h);
+              ac.clearRect(0, 0, w, h);
+              ac.drawImage(out, 0, 0, w, h);
+            }
+          }
           out.close();
-          setLiveShader(paramsRef.current.doRestore ? engineSpec(paramsRef.current.shader).name : null);
-          acc += performance.now() - t0;
-          frames++;
         } catch {
           if (raw) { try { raw.close(); } catch { /* ignore */ } }
           await new Promise((r) => setTimeout(r, 120));
@@ -1381,11 +1352,6 @@ export default function DesktopStudioPage() {
           setTime(v.currentTime);
           const outPt = trimRef.current.out;
           if (outPt > 0 && v.currentTime >= outPt) { v.pause(); setPlaying(false); }
-        }
-        const now = performance.now();
-        if (now - mark >= 1000) {
-          setRenderFps(frames); setFrameMs(frames ? acc / frames : 0);
-          frames = 0; acc = 0; mark = now;
         }
         await new Promise((r) => requestAnimationFrame(() => r(null)));
       }
@@ -1433,10 +1399,10 @@ export default function DesktopStudioPage() {
     const finish = () => { if (done) return; done = true; v.removeEventListener('seeked', finish); resolve(); };
     v.addEventListener('seeked', finish);
     try { v.currentTime = t; } catch { finish(); return; }
-    window.setTimeout(finish, 1200);
+    window.setTimeout(finish, 1500);
   }), []);
 
-  /* ── OFFLINE: worker prepares frame i+1 while frame i encodes ── */
+  /* ── OFFLINE: decode pool primes ahead, pipeline renders, encoder stamps ── */
   const runOffline = useCallback(async (
     src: Source, v: HTMLVideoElement, p: Params,
     inPt: number, outPt: number, w: number, h: number, bps: number,
@@ -1487,7 +1453,7 @@ export default function DesktopStudioPage() {
     setJob((j) => ({
       ...j, phase: 'render', totalFrames: total, codecUsed: wc.codecKind, pathUsed: 'offline',
       shaderUsed: p.doRestore ? engineSpec(p.shader).name : null,
-      shaderExact: p.doRestore ? pipe.accelerated : false,
+      shaderExact: pipe.mode === 'gpu',
     }));
 
     /* audio, fully offline */
@@ -1561,15 +1527,16 @@ export default function DesktopStudioPage() {
     const keyEvery = Math.max(1, Math.round(p.fps * 2));
     let made = 0;
     let pending: { out: Promise<ImageBitmap>; index: number } | null = null;
+    const pool = decodeRef.current;
 
-    const encodeOne = async (jobItem: { out: Promise<ImageBitmap>; index: number }) => {
-      const bmp = await jobItem.out;
+    const encodeOne = async (item: { out: Promise<ImageBitmap>; index: number }) => {
+      const bmp = await item.out;
       if (abortRef.current || encError) { bmp.close(); return; }
       ctx.clearRect(0, 0, w, h);
       ctx.drawImage(bmp, 0, 0, w, h);
       bmp.close();
-      const frame = new VF(canvas, { timestamp: jobItem.index * frameUs, duration: frameUs });
-      encoder.encode(frame, { keyFrame: jobItem.index % keyEvery === 0 });
+      const frame = new VF(canvas, { timestamp: item.index * frameUs, duration: frameUs });
+      encoder.encode(frame, { keyFrame: item.index % keyEvery === 0 });
       frame.close();
       made++;
       if (encoder.encodeQueueSize > 6) {
@@ -1580,7 +1547,7 @@ export default function DesktopStudioPage() {
           window.setTimeout(done, 60);
         });
       }
-      if (made % 3 === 0 || jobItem.index === total - 1) {
+      if (made % 4 === 0 || item.index === total - 1) {
         setJob((j) => ({
           ...j, stage: 'shader', frames: made,
           progress: Math.round(6 + (made / total) * 76),
@@ -1593,10 +1560,14 @@ export default function DesktopStudioPage() {
     for (let i = 0; i < total; i++) {
       if (abortRef.current || encError) break;
       const srcT = clamp(inPt + (i / p.fps) * p.speed, inPt, Math.max(inPt, outPt - 0.001));
-      await seekExact(v, srcT);
-      const raw = await createImageBitmap(v);
-      // Submit without awaiting — the worker starts this frame immediately.
-      const out = pipe.run(raw, w, h, i);
+      const lane = pool ? await pool.grab(srcT) : v;
+      if (!pool) await seekExact(v, srcT);
+      // Next lane starts seeking now, while this frame renders and encodes.
+      const nextT = clamp(inPt + ((i + 1) / p.fps) * p.speed, inPt, Math.max(inPt, outPt - 0.001));
+      pool?.prime(nextT);
+
+      const raw = await createImageBitmap(lane);
+      const out = pipe.process(raw, w, h, i);
       if (pending) await encodeOne(pending);
       pending = { out, index: i };
     }
@@ -1623,21 +1594,23 @@ export default function DesktopStudioPage() {
     setJob((j) => ({ ...j, stage: 'verify', progress: 96 }));
     if (!(await validateWebM(blob, w, outDur))) return null;
 
+    const stats = pipe.stats;
     const notes: string[] = [];
     if (p.codec === 'av1' && wc.codecKind === 'vp9') notes.push('AV1 encoder unavailable — used VP9. VP8 and H.264 are never used.');
     if (audioNote) notes.push(audioNote);
     if (p.doRestore) {
-      notes.push(pipe.accelerated
-        ? `${engineSpec(p.shader).name} ran on the GPU for all ${made} frames via the ${pipe.mode === 'worker' ? 'worker' : 'main-thread'} pipeline.`
-        : 'WebGL2 unavailable — high-quality canvas resample used instead of the GPU kernel.');
+      notes.push(stats.mode === 'gpu'
+        ? `${engineSpec(p.shader).name} ran on the GPU in ${stats.passes} fused passes — no pixel readback.`
+        : `WebGL2 unavailable — ${stats.mode === 'bands' ? `${stats.lanes}-band parallel` : 'single-thread'} CPU chain used.`);
     }
-    notes.push(`Frame-exact: ${made} frames at ${p.fps} fps. Render ran at ${(made / Math.max(0.001, (performance.now() - started) / 1000)).toFixed(1)} fps; playback timing is independent of render speed.`);
+    if (stats.shed > 0) notes.push(`Governor shed ${stats.shed} optional pass${stats.shed > 1 ? 'es' : ''} to hold the frame budget. Resolution untouched.`);
+    notes.push(`Frame-exact: ${made} frames at ${p.fps} fps, rendered at ${(made / Math.max(0.001, (performance.now() - started) / 1000)).toFixed(1)} fps. Playback timing is independent of render speed.`);
     if (p.optimize && blob.size > src.file.size) notes.push(`Output exceeds source (${formatBytes(blob.size)} vs ${formatBytes(src.file.size)}). Use Target size or lower the bitrate.`);
 
     return {
       blob, frames: made, codec: wc.codecKind, notice: notes.join(' '),
       shader: p.doRestore ? engineSpec(p.shader).name : null,
-      exact: p.doRestore ? pipe.accelerated : false,
+      exact: stats.mode === 'gpu',
     };
   }, [seekExact]);
 
@@ -1689,7 +1662,7 @@ export default function DesktopStudioPage() {
     await seekExact(v, inPt);
     {
       const raw = await createImageBitmap(v);
-      const out = await pipe.run(raw, w, h, 0);
+      const out = await pipe.process(raw, w, h, 0);
       ctx.clearRect(0, 0, w, h);
       ctx.drawImage(out, 0, 0, w, h);
       out.close();
@@ -1717,7 +1690,7 @@ export default function DesktopStudioPage() {
         void (async () => {
           try {
             const raw = await createImageBitmap(v);
-            const out = await pipe.run(raw, w, h, made);
+            const out = await pipe.process(raw, w, h, made);
             if (!stopped && !abortRef.current) {
               ctx.clearRect(0, 0, w, h);
               ctx.drawImage(out, 0, 0, w, h);
@@ -1736,7 +1709,7 @@ export default function DesktopStudioPage() {
         setJob((j) => ({
           ...j, stage: 'shader', frames: made, progress: Math.round(6 + ratio * 88),
           shaderUsed: p.doRestore ? engineSpec(p.shader).name : null,
-          shaderExact: p.doRestore ? pipe.accelerated : false,
+          shaderExact: pipe.mode === 'gpu',
         }));
       }
       if (v.ended || v.currentTime >= outPt - 0.005) {
@@ -1760,18 +1733,13 @@ export default function DesktopStudioPage() {
       if (achieved < p.fps * 0.85) {
         notes.push(`Live capture produced ${achieved.toFixed(1)} unique fps against a ${p.fps} fps target, so some frames repeat. Switch Export path to Offline for frame-exact smoothness.`);
       }
-      if (p.doRestore) {
-        notes.push(pipe.accelerated
-          ? `${engineSpec(p.shader).name} ran on the GPU during capture.`
-          : 'WebGL2 unavailable — canvas resample used during capture.');
-      }
       if (audioDropped || (p.audio && !audioTracks.length)) notes.push('Exported without audio.');
       if (p.optimize && blob.size > src.file.size) notes.push('Output exceeds source — lower the bitrate or use Target size.');
       return {
         blob, frames: made, codec: codecUsed, mime: picked.mime,
         notice: notes.length ? notes.join(' ') : null,
         shader: p.doRestore ? engineSpec(p.shader).name : null,
-        exact: p.doRestore ? pipe.accelerated : false,
+        exact: pipe.mode === 'gpu',
       };
     } finally {
       cleanup();
@@ -1924,17 +1892,18 @@ export default function DesktopStudioPage() {
       if (!wctx) throw new Error('Canvas context unavailable.');
 
       const raw = await createImageBitmap(src.bitmap);
-      const out = await pipe.run(raw, tw, th, 0);
+      const out = await pipe.process(raw, tw, th, 0);
       if (abortRef.current) { out.close(); throw new Error('cancelled'); }
       wctx.clearRect(0, 0, tw, th);
       wctx.drawImage(out, 0, 0, tw, th);
       out.close();
 
+      const stats = pipe.stats;
       const notes: string[] = [];
       if (p.doRestore) {
-        notes.push(pipe.accelerated
-          ? `${engineSpec(p.shader).name} ran on the GPU via the ${pipe.mode === 'worker' ? 'worker' : 'main-thread'} pipeline.`
-          : 'WebGL2 unavailable — canvas resample used.');
+        notes.push(stats.mode === 'gpu'
+          ? `${engineSpec(p.shader).name} ran on the GPU in ${stats.passes} fused passes.`
+          : 'WebGL2 unavailable — CPU chain used.');
       }
 
       stage('encode', 90); await yieldF();
@@ -1971,7 +1940,7 @@ export default function DesktopStudioPage() {
         status: 'done', phase: 'complete', stage: 'encode', progress: 100,
         elapsed: performance.now() - started, error: null,
         notice: notes.length ? notes.join(' ') : null,
-        shaderUsed: shaderName, shaderExact: p.doRestore ? pipe.accelerated : false,
+        shaderUsed: shaderName, shaderExact: stats.mode === 'gpu',
         codecUsed: null, pathUsed: null, outW: tw, outH: th, outBytes: blob.size,
         url, kind: 'image', mime, frames: 1, totalFrames: 1, renderFps: 0,
       });
@@ -2018,7 +1987,7 @@ export default function DesktopStudioPage() {
       const cx = c.getContext('2d');
       if (!cx) throw new Error('Canvas unavailable.');
       const raw = await createImageBitmap(v);
-      const out = await pipe.run(raw, tw, th, Math.floor(v.currentTime * 60));
+      const out = await pipe.process(raw, tw, th, Math.floor(v.currentTime * 60));
       cx.clearRect(0, 0, tw, th);
       cx.drawImage(out, 0, 0, tw, th);
       out.close();
@@ -2030,7 +1999,7 @@ export default function DesktopStudioPage() {
       setJob((j) => ({
         ...j, status: 'done', phase: 'complete', kind: 'image', url, outBytes: blob.size,
         mime: 'image/png', outW: tw, outH: th, codecUsed: null, pathUsed: null,
-        shaderUsed: p.doRestore ? name : null, shaderExact: p.doRestore ? pipe.accelerated : false,
+        shaderUsed: p.doRestore ? name : null, shaderExact: pipe.mode === 'gpu',
         notice: `Frame at ${formatTime(v.currentTime)} restored with ${name} at ${tw}×${th}.`,
       }));
       sfx.success(); toast(`Frame saved · ${name} · ${tw}×${th}`, 'ok');
@@ -2050,7 +2019,7 @@ export default function DesktopStudioPage() {
     sfx.select(); toast('Export saved to your downloads.', 'ok');
   }, [job.url, job.kind, job.codecUsed, job.pathUsed, job.outW, job.outH, params.format, sfx, toast]);
 
-  /* ffmpeg mirror */
+  /* ffmpeg mirror — reference only, nothing is sent to the backend */
   const ffmpegChain = useMemo(() => {
     const src = sourceRef.current;
     const dn = (params.denoise / 100) * 3;
@@ -2103,8 +2072,8 @@ export default function DesktopStudioPage() {
     const pick = SHADERS[Math.floor(Math.random() * SHADERS.length)].id as ShaderId;
     patch({
       shader: pick, antiring: r(45, 95),
-      denoise: r(6, 62), deband: r(4, 48), contrast: r(-8, 14),
-      saturation: r(-12, 18), sharpen: r(14, 66), grain: Math.random() > 0.65 ? r(6, 28) : 0,
+      denoise: r(0, 55), deband: r(4, 44), contrast: r(-8, 14),
+      saturation: r(-12, 18), sharpen: r(10, 60), grain: Math.random() > 0.7 ? r(6, 24) : 0,
     });
     sfx.tick(); toast(`Randomised · ${engineSpec(pick).name}`, 'info');
   }, [patch, sfx, toast]);
@@ -2113,8 +2082,9 @@ export default function DesktopStudioPage() {
     setParams((p) => ({
       ...DEFAULT_PARAMS, codec: p.codec, resolution: p.resolution,
       maxSide: p.maxSide, exportMode: p.exportMode, format: p.format,
+      decodeLanes: p.decodeLanes,
     }));
-    sfx.tick(); toast('Reset to defaults.', 'info');
+    sfx.tick(); toast('Reset to fast defaults.', 'info');
   }, [sfx, toast]);
 
   const savePreset = useCallback(() => {
@@ -2129,7 +2099,7 @@ export default function DesktopStudioPage() {
         sharpen: p.sharpen, grain: p.grain, scale: p.scale, resolution: p.resolution,
         maxSide: p.maxSide, bitrate: p.bitrate, rateMode: p.rateMode, targetMB: p.targetMB,
         fps: p.fps, codec: p.codec, speed: p.speed, exportMode: p.exportMode,
-        qualityMode: p.qualityMode,
+        qualityMode: p.qualityMode, decodeLanes: p.decodeLanes,
       },
     }, ...u].slice(0, 16));
     setPresetName(''); setSavingPreset(false);
@@ -2249,10 +2219,9 @@ export default function DesktopStudioPage() {
   const pixelGain = source && job.outW ? (job.outW * job.outH) / (source.width * source.height) : 0;
   const isVideo = source?.kind === 'video';
   const busy = job.status === 'running';
-  const webSc = source ? webScenarioFor(source.file.size / 1048576, false) : null;
   const encoderReady = !!(caps.av1 || caps.vp9 || caps.webcodecs);
   const budgetMs = 1000 / params.fps;
-  const overBudget = isVideo && params.exportMode === 'live' && frameMs > budgetMs;
+  const overBudget = pipeStats.msPerFrame > budgetMs;
   const slotSpec = slotNote ? engineSpec(slotNote) : null;
 
   if (!booted) {
@@ -2274,8 +2243,7 @@ export default function DesktopStudioPage() {
         <LockScreen
           onSession={(s) => { setSession(s); toast(`Welcome, ${s.email}`, 'ok'); }}
           sfx={sfx} muted={muted} onMute={() => setMuted((m) => !m)}
-          standalone={standalone} installReady={!!installEvt} onInstall={doInstall}
-          caps={caps} shaders={pipeAccel}
+          standalone={standalone} installReady={!!installEvt} onInstall={doInstall} caps={caps}
         />
       </>
     );
@@ -2307,16 +2275,15 @@ export default function DesktopStudioPage() {
           </span>
         </div>
         <div className="ml-1 hidden items-center gap-1.5 sm:flex">
-          <Chip tone={params.doRestore ? (pipeAccel ? 'lime' : 'amber') : 'neutral'}>
+          <Chip tone={params.doRestore ? (pipeMode === 'gpu' ? 'lime' : 'amber') : 'neutral'}>
             <IcoLayers size={10} /> {params.doRestore ? activeEngine.name.toUpperCase() : 'BYPASS'}
           </Chip>
-          <Chip tone={pipeMode === 'worker' ? 'cyan' : 'neutral'}>
-            <IcoWorker size={10} /> {pipeMode === 'worker' ? 'WORKER' : 'MAIN'}
+          <Chip tone={pipeMode === 'gpu' ? 'cyan' : 'neutral'}>
+            <IcoWorker size={10} /> {pipeMode === 'gpu' ? 'GPU WORKER' : pipeMode === 'bands' ? `${pipeLanes} BANDS` : 'MAIN'}
           </Chip>
           <Chip tone={params.exportMode === 'offline' ? 'violet' : 'amber'}>
             <IcoClock size={10} /> {params.exportMode === 'offline' ? 'EXACT' : 'LIVE'}
           </Chip>
-          {source ? <Chip tone={isVideo ? 'orange' : 'cyan'}>{isVideo ? <IcoFilm size={10} /> : <IcoImage size={10} />}{isVideo ? 'VIDEO' : 'STILL'}</Chip> : null}
         </div>
 
         {!wide ? (
@@ -2400,14 +2367,14 @@ export default function DesktopStudioPage() {
               </div>
             </Panel>
 
-            <Panel title="Capability" icon={<IcoChip size={13} />}>
+            <Panel title="Pipeline" icon={<IcoWorker size={13} />}>
               <div className="space-y-2.5">
                 {[
-                  ['Frame pipeline', pipeMode === 'worker' ? 'worker · offscreen' : 'main thread', pipeMode === 'worker'],
-                  ['WebGL2 kernels', pipeAccel ? 'compiled' : 'absent', pipeAccel],
+                  ['Host', pipeMode === 'gpu' ? 'worker · offscreen' : pipeMode === 'bands' ? `${pipeLanes} band workers` : 'main thread', pipeMode === 'gpu'],
+                  ['Fused passes', pipeStats.passes ? String(pipeStats.passes) : '—', pipeStats.passes > 0 && pipeStats.passes <= 2],
+                  ['Decode lanes', isVideo ? String(params.decodeLanes) : '—', isVideo && params.decodeLanes > 1],
                   ['WebCodecs', caps.webcodecs ? 'available' : 'absent', caps.webcodecs],
                   ['AV1 recorder', caps.av1 ?? 'absent', !!caps.av1],
-                  ['VP9 recorder', caps.vp9 ? 'ready' : 'absent', !!caps.vp9],
                   ['VP8 / H.264', 'blocked', false],
                 ].map(([k, v, good]) => (
                   <div key={String(k)} className="flex items-center justify-between text-[11px]">
@@ -2419,46 +2386,23 @@ export default function DesktopStudioPage() {
                 <p className="truncate font-mono text-[10.5px] text-[#c9b3a3]" title={hw.gpu}>{hw.gpu}</p>
                 <Meter value={(hw.cores / 16) * 100} accent="#f97316" label="cores" />
                 <Meter value={(hw.memory / 16) * 100} accent="#c084fc" label="memory" />
-                {isVideo ? <Meter value={(renderFps / Math.max(1, params.fps)) * 100} accent={overBudget ? '#fbbf24' : '#a3e635'} label="preview" /> : null}
+                <Meter value={clamp((1 - pipeStats.msPerFrame / budgetMs) * 100, 0, 100)} accent={overBudget ? '#fbbf24' : '#a3e635'} label="headroom" />
                 <div className="flex flex-wrap gap-1.5 pt-0.5">
-                  <Chip tone="neutral">{hw.cores} threads</Chip>
-                  <Chip tone="neutral">{hw.memory} GB</Chip>
-                  {isVideo ? <Chip tone={overBudget ? 'amber' : 'lime'}>{frameMs.toFixed(1)} ms/f</Chip> : null}
+                  <Chip tone={overBudget ? 'amber' : 'lime'}>{pipeStats.msPerFrame.toFixed(1)} ms/f</Chip>
+                  {isVideo ? <Chip tone="neutral">seek {seekMs.toFixed(0)} ms</Chip> : null}
+                  {pipeStats.shed > 0 ? <Chip tone="amber">shed {pipeStats.shed}</Chip> : null}
                 </div>
-                {liveShader ? (
-                  <p className="rounded-lg border border-[#a3e635]/30 bg-[#a3e635]/[.07] px-2 py-1.5 text-[10px] leading-snug text-[#bef264]">
-                    Preview is running <strong>{liveShader}</strong> through the {pipeMode === 'worker' ? 'worker' : 'main-thread'} pipeline — export uses the identical kernel.
-                  </p>
-                ) : params.doRestore ? (
+                <Slider label="Decode lanes" value={params.decodeLanes} min={1} max={4} unit=""
+                  accent="#22d3ee" disabled={!isVideo}
+                  onChange={(v) => patch({ decodeLanes: v })} onCommit={() => sfx.tick()}
+                  hint="Video elements seeking in parallel. More lanes hide more seek latency; each costs a decoder." />
+                {pipeStats.shed > 0 ? (
                   <p className="rounded-lg border border-[#fbbf24]/30 bg-[#fbbf24]/[.08] px-2 py-1.5 text-[10px] leading-snug text-[#fcd34d]">
-                    GPU kernel unavailable — preview and export both use the high-quality canvas resample.
-                  </p>
-                ) : null}
-                {overBudget ? (
-                  <p className="rounded-lg border border-[#fbbf24]/30 bg-[#fbbf24]/[.08] px-2 py-1.5 text-[10px] leading-snug text-[#fcd34d]">
-                    Preview costs {frameMs.toFixed(0)} ms against a {budgetMs.toFixed(0)} ms budget. Offline export is unaffected — it stamps frames explicitly.
+                    Governor shed {pipeStats.shed} optional pass{pipeStats.shed > 1 ? 'es' : ''} to hold the {budgetMs.toFixed(0)} ms budget. Resolution untouched.
                   </p>
                 ) : null}
               </div>
             </Panel>
-
-            {webSc ? (
-              <Panel title="Web vs Studio" icon={<IcoGauge size={13} />}>
-                <div className="space-y-2">
-                  <p className="text-[10px] leading-snug text-[#6d5a4e]">The cloud scenarios, for reference only. Studio never applies them.</p>
-                  <div className="rounded-lg border border-white/[.07] bg-white/[.02] p-2.5">
-                    <p className="mb-1 font-mono text-[9.5px] uppercase tracking-wider text-[#8d7566]">Web scenario {webSc.id}</p>
-                    <p className="font-mono text-[10.5px] text-[#c9b3a3]">{webSc.codec.toUpperCase()} · crf {webSc.crf} · preset {webSc.preset}</p>
-                  </div>
-                  <div className="rounded-lg border border-[#a3e635]/30 bg-[#a3e635]/[.07] p-2.5">
-                    <p className="mb-1 font-mono text-[9.5px] uppercase tracking-wider text-[#bef264]">Studio · uncapped</p>
-                    <p className="font-mono text-[10.5px] text-[#f7ece4]">
-                      {params.codec.toUpperCase()} · {outDims.w}×{outDims.h} · {(bps / 1e6).toFixed(1)} Mb/s
-                    </p>
-                  </div>
-                </div>
-              </Panel>
-            ) : null}
 
             <Panel title="Look presets" icon={<IcoWave size={13} />}
               right={<button type="button" onClick={() => { setSavingPreset((s) => !s); sfx.tick(); }}
@@ -2611,9 +2555,9 @@ export default function DesktopStudioPage() {
                     </div>
                     <h2 className="text-[19px] font-semibold tracking-tight">Drop a clip or a frame</h2>
                     <p className="mx-auto mt-2 max-w-md text-[12.5px] leading-relaxed text-[#8d7566]">
-                      RobidouxSharp, Robidoux and FSR run on your GPU inside a Worker and are applied
-                      identically in preview and export. Offline rendering stamps every frame at your
-                      exact rate, so heavy kernels never cause stutter. AV1 first, VP9 fallback, Opus audio.
+                      Defaults are tuned for speed: FSR in two fused GPU passes, no denoise, no grain,
+                      three decode lanes seeking ahead. Raise anything you like — the pipeline
+                      sheds optional passes before it ever touches resolution.
                     </p>
                     <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
                       <button type="button" onClick={() => inputRef.current?.click()}
@@ -2747,7 +2691,7 @@ export default function DesktopStudioPage() {
                 {STAGES.map((s) => {
                   const active = busy && job.stage === s;
                   const done = job.status === 'done' || (busy && STAGES.indexOf(job.stage as typeof STAGES[number]) > STAGES.indexOf(s));
-                  const skipped = s === 'shader' && !job.shaderUsed && !params.doRestore;
+                  const skipped = s === 'shader' && !params.doRestore;
                   return (
                     <div key={s} className={`flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-[10px] uppercase tracking-wider transition ${
                       active ? 'border-[#f97316]/60 bg-[#f97316]/15 text-[#fdba74]'
@@ -2772,7 +2716,7 @@ export default function DesktopStudioPage() {
         {showRight ? (
           <aside className="rx-scroll flex w-full shrink-0 flex-col gap-3 overflow-y-auto border-l border-white/[.06] p-3 lg:w-[330px]">
             <Panel title="Kernel" icon={<IcoLayers size={13} />}
-              right={<Chip tone={params.doRestore ? (pipeAccel ? 'lime' : 'amber') : 'neutral'}>{params.doRestore ? 'ACTIVE' : 'BYPASS'}</Chip>}>
+              right={<Chip tone={params.doRestore ? (pipeMode === 'gpu' ? 'lime' : 'amber') : 'neutral'}>{params.doRestore ? 'ACTIVE' : 'BYPASS'}</Chip>}>
               <div className="space-y-3">
                 <div className="grid grid-cols-2 gap-1.5">
                   <button type="button" onClick={() => { patch({ doRestore: false }); sfx.select(); }}
@@ -2806,7 +2750,7 @@ export default function DesktopStudioPage() {
                 ) : null}
                 <Slider label="Safety cap" value={params.maxSide} min={720} max={isVideo ? 4096 : 8192} step={64} unit="px"
                   accent="#8d7566" onChange={(v) => patch({ maxSide: v })} onCommit={() => sfx.tick()}
-                  hint="Hard ceiling on the longest output side." />
+                  hint="Hard ceiling on the longest output side. The governor never lowers this." />
               </div>
             </Panel>
 
@@ -2820,8 +2764,8 @@ export default function DesktopStudioPage() {
                   ]}
                   onChange={(v) => { patch({ qualityMode: v, ...modeSettings(v) }); sfx.tick(); }} />
                 <p className="text-[10px] leading-snug text-[#6d5a4e]">
-                  Speed uses live capture at 24 fps with FSR. Balanced and Performance render offline with
-                  explicit timestamps. Every slider below still overrides the mode.
+                  Balanced is the fast default: FSR, no denoise, no grain, offline. Speed switches to
+                  live capture at 24 fps. Performance raises resolution and turns the full chain on.
                 </p>
               </div>
             </Panel>
@@ -2903,9 +2847,10 @@ export default function DesktopStudioPage() {
               }>
               <div className="space-y-3.5">
                 <Slider label="Denoise" value={params.denoise} min={0} max={100} accent="#22d3ee"
-                  onChange={(v) => patch({ denoise: v })} onCommit={() => sfx.tick()} hint="Edge-preserving cleanup · hqdn3d · one blur" />
+                  onChange={(v) => patch({ denoise: v })} onCommit={() => sfx.tick()}
+                  hint="Adds a whole source-resolution pass. 0 keeps the default two-pass path." />
                 <Slider label="Deband" value={params.deband} min={0} max={100} accent="#c084fc"
-                  onChange={(v) => patch({ deband: v })} onCommit={() => sfx.tick()} hint="Gradient dither · gradfun · fused with grade" />
+                  onChange={(v) => patch({ deband: v })} onCommit={() => sfx.tick()} hint="Gradient dither · fused into the resample pass, free" />
                 <Slider label="Contrast" value={params.contrast} min={-50} max={50} accent="#f97316"
                   onChange={(v) => patch({ contrast: v })} onCommit={() => sfx.tick()} />
                 <Slider label="Saturation" value={params.saturation} min={-50} max={50} accent="#e879f9"
@@ -2913,10 +2858,11 @@ export default function DesktopStudioPage() {
                 <Slider label="Sharpen" value={params.sharpen} min={0} max={100} accent="#a3e635"
                   onChange={(v) => patch({ sharpen: v })} onCommit={() => sfx.tick()}
                   hint={params.doRestore && params.shader === 'fsr'
-                    ? 'Drives RCAS on the GPU. The CPU sharpen pass is skipped so edges are not sharpened twice.'
-                    : 'Halo-clamped · cas · second blur. Set 0 to halve frame cost.'} />
+                    ? 'Drives RCAS in the second pass. 0 collapses FSR to a single draw call.'
+                    : 'Drives the halo-clamped unsharp pass. 0 collapses to a single draw call.'} />
                 <Slider label="Grain" value={params.grain} min={0} max={100} accent="#fbbf24"
-                  onChange={(v) => patch({ grain: v })} onCommit={() => sfx.tick()} />
+                  onChange={(v) => patch({ grain: v })} onCommit={() => sfx.tick()}
+                  hint="Fused into the sharpen pass. Forces that pass on when above 0." />
               </div>
             </Panel>
 
@@ -2942,8 +2888,8 @@ export default function DesktopStudioPage() {
                   <IcoCopy size={12} /> Copy command
                 </button>
                 <p className="text-[10px] leading-snug text-[#6d5a4e]">
-                  Server-side mirror. <code className="font-mono text-[#c9b3a3]">libplacebo</code> runs the same EWA
-                  family; build FFmpeg with <code className="font-mono text-[#c9b3a3]">--enable-libplacebo</code> for parity.
+                  Reference mirror for your own server or Tauri run. Studio never sends this anywhere —
+                  the web compression service is untouched.
                 </p>
               </div>
             </Panel>
@@ -2958,7 +2904,7 @@ export default function DesktopStudioPage() {
                     <div className="flex items-center gap-2 rounded-lg border border-[#c084fc]/35 bg-[#c084fc]/[.08] px-2.5 py-2">
                       <IcoLayers size={13} />
                       <span className="text-[10.5px] font-medium text-[#d8b4fe]">
-                        {job.shaderUsed} · {job.shaderExact ? 'exact kernel' : 'canvas fallback'}
+                        {job.shaderUsed} · {job.shaderExact ? 'fused GPU passes' : 'CPU fallback'}
                       </span>
                     </div>
                   ) : null}
@@ -3014,10 +2960,10 @@ export default function DesktopStudioPage() {
                   <p className="font-mono text-[10px] text-[#6d5a4e]">
                     {formatClock(job.elapsed)} · {job.pathUsed === 'offline' ? `${job.renderFps.toFixed(1)} render fps` : `${job.frames} frames`} · esc to cancel
                   </p>
-                  {job.shaderUsed ? <p className="text-[10px] leading-snug text-[#c9b3a3]">Kernel: <strong>{job.shaderUsed}</strong></p> : null}
                   {job.pathUsed === 'offline' ? (
                     <p className="text-[10px] leading-snug text-[#8d7566]">
-                      The worker prepares the next frame while this one encodes. Rendering slower than playback is expected and harmless.
+                      Lane {params.decodeLanes > 1 ? 'k+1 is' : 'is'} seeking while this frame renders.
+                      Slower than playback is expected and harmless.
                     </p>
                   ) : null}
                 </div>
@@ -3047,7 +2993,7 @@ export default function DesktopStudioPage() {
         <span className="ml-auto hidden items-center gap-2.5 md:flex">
           <span>{params.doRestore ? activeEngine.name : 'bypass'}</span>
           <span className="h-3 w-px bg-white/10" />
-          <span>{pipeMode === 'worker' ? 'WORKER' : 'MAIN'}</span>
+          <span>{pipeMode === 'gpu' ? `${pipeStats.passes}pass` : pipeMode}</span>
           <span className="h-3 w-px bg-white/10" />
           <span>{isVideo ? `${params.codec.toUpperCase()} ${params.fps}fps` : `${params.scale}×`}</span>
           <span className="h-3 w-px bg-white/10" />
@@ -3078,7 +3024,7 @@ export default function DesktopStudioPage() {
                 ['⌘ / Ctrl + O', 'Open media'],
                 ['⌘ / Ctrl + Enter', 'Restore still · export video'],
                 ['⌘ / Ctrl + S', 'Save the current result'],
-                ['⌘ / Ctrl + R', 'Reset the chain'],
+                ['⌘ / Ctrl + R', 'Reset to fast defaults'],
                 ['1 / 2 / 3', 'RobidouxSharp · Robidoux · FSR'],
                 ['Q / W / E', 'Speed · Balanced · Performance'],
                 ['B', 'Toggle restoration bypass'],
@@ -3097,18 +3043,15 @@ export default function DesktopStudioPage() {
             <div className="mt-4 space-y-2">
               <div className="rounded-lg border border-[#22d3ee]/25 bg-[#22d3ee]/[.06] p-3">
                 <p className="text-[11px] leading-snug text-[#67e8f9]">
-                  <strong>Frames render off the main thread.</strong> A Worker holds an OffscreenCanvas and
-                  the WebGL2 kernels. Frame <code className="font-mono">i+1</code> is submitted before frame{' '}
-                  <code className="font-mono">i</code> is awaited, so processing and encoding overlap. If the
-                  worker or OffscreenCanvas is unavailable the identical processor runs on the main thread.
+                  <strong>Why it is fast now:</strong> the whole chain runs as fragment shaders inside a
+                  Worker — no <code className="font-mono">getImageData</code>, no JS pixel loops. Three
+                  video lanes seek in parallel, so lane k+1's seek latency is paid while lane k renders.
                 </p>
               </div>
               <div className="rounded-lg border border-[#a3e635]/25 bg-[#a3e635]/[.06] p-3">
                 <p className="text-[11px] leading-snug text-[#bef264]">
-                  <strong>Why offline is smooth:</strong> MediaRecorder samples the canvas on a wall clock,
-                  so slow kernels make it capture the same frame twice. Offline hands each frame to
-                  VideoEncoder with timestamp <code className="font-mono">i / fps</code> — render speed
-                  cannot affect playback timing.
+                  <strong>Web is untouched.</strong> Nothing in Studio calls the backend compression
+                  service. The FFmpeg command panel is a reference mirror for your own runs.
                 </p>
               </div>
             </div>
@@ -3142,18 +3085,4 @@ function StyleBlock() {
       .rx-range::-moz-range-thumb { width: 13px; height: 13px; border-radius: 50%; background: #f7ece4; border: 2px solid var(--accent); box-shadow: 0 0 0 3px rgba(0,0,0,.35), 0 0 10px var(--accent); }
       .rx-range:hover::-webkit-slider-thumb { transform: scale(1.18); }
       .rx-range:active::-webkit-slider-thumb { transform: scale(1.05); }
-      .rx-checker { background-color: #100c09; background-image: linear-gradient(45deg, rgba(255,255,255,.028) 25%, transparent 25%), linear-gradient(-45deg, rgba(255,255,255,.028) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, rgba(255,255,255,.028) 75%), linear-gradient(-45deg, transparent 75%, rgba(255,255,255,.028) 75%); background-size: 22px 22px; background-position: 0 0, 0 11px, 11px -11px, -11px 0; }
-      .rx-stage { background-color: #100c09; }
-      .rx-timeline { box-shadow: inset 0 1px 0 rgba(255,225,200,.05); }
-      .rx-grid { background-image: linear-gradient(rgba(249,115,22,.22) 1px, transparent 1px), linear-gradient(90deg, rgba(249,115,22,.22) 1px, transparent 1px), linear-gradient(rgba(192,132,252,.14) 1px, transparent 1px), linear-gradient(90deg, rgba(192,132,252,.14) 1px, transparent 1px); background-size: 25% 25%, 25% 25%, 5% 5%, 5% 5%; }
-      .rx-scan::after { content: ''; position: absolute; inset: 0; background: linear-gradient(180deg, transparent 0%, rgba(249,115,22,.30) 48%, rgba(232,121,249,.22) 52%, transparent 100%); height: 34%; animation: rx-sweep 1.5s cubic-bezier(.45,0,.55,1) infinite; }
-      @keyframes rx-sweep { 0% { transform: translateY(-40%); opacity: 0; } 18% { opacity: 1; } 82% { opacity: 1; } 100% { transform: translateY(300%); opacity: 0; } }
-      .rx-ring { animation: rx-pulse 3.3s ease-out infinite; }
-      @keyframes rx-pulse { 0% { transform: scale(.55); opacity: 0; } 22% { opacity: .85; } 100% { transform: scale(1.5); opacity: 0; } }
-      .rx-toast { animation: rx-rise .26s cubic-bezier(.2,.9,.3,1); }
-      @keyframes rx-rise { from { transform: translateY(9px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
-      .rx-grain { opacity: .045; mix-blend-mode: overlay; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"); }
-      @media (prefers-reduced-motion: reduce) { .rx-ring, .rx-scan::after, .rx-toast { animation: none !important; } .rx-root * { transition-duration: .01ms !important; } }
-    `}</style>
-  );
-}
+      .rx-checker { background-color: #100c09; background-image: linear-gradient(45deg, rgba(255,25
