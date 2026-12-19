@@ -1,6 +1,7 @@
 //desktop PWA — ReaganXS Studio
 'use client';
 
+import { createStudioPipeline } from './useStudioPipeline';
 import {
   useCallback, useEffect, useMemo, useRef, useState,
   type CSSProperties, type PointerEvent as RPointerEvent,
@@ -18,7 +19,8 @@ import {
    encoder and the live recorder, so the comparison you drag is the file you
    download.
 
-   OFFLINE  seek → kernel → chain → VideoFrame(i/fps) → VideoEncoder → WebM
+   OFFLINE  seek → worker(OffscreenCanvas + kernel/chain) → VideoFrame(i/fps) → VideoEncoder → WebM
+   (frame pipeline: worker prepares next frame while main thread encodes current)
    LIVE     canvas.captureStream + MediaRecorder (realtime fallback)
    AV1 first, VP9 only fallback. VP8 and H.264 are never selected.
    ══════════════════════════════════════════════════════════════════════════ */
