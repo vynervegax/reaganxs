@@ -3,14 +3,23 @@
 /* ══════════════════════════════════════════════════════════════════════════
    ReaganXS Studio — rendering engine.
 
+   FrameSource is the intersection of CanvasImageSource and TexImageSource:
+   every member can be both drawn with drawImage and uploaded with
+   texImage2D. SVGImageElement (canvas-only) and ImageData (texture-only)
+   are deliberately excluded.
+
    The whole restoration chain runs as fragment shaders: denoise at source
    resolution, resample + deband + grade fused into one pass, then sharpen +
-   grain fused into a second. No getImageData on the GPU path, no JS pixel
-   loops, no per-frame allocation. 1–3 draw calls per frame.
-
-   Kernels: EWA-RobidouxSharp, EWA-Robidoux, FSR 1.0 (EASU → RCAS).
-   A buffer-reused CPU chain covers devices without WebGL2.
+   grain fused into a second. No getImageData on the GPU path. 1–3 draw
+   calls per frame. A buffer-reused CPU chain covers devices without WebGL2.
    ══════════════════════════════════════════════════════════════════════════ */
+
+export type FrameSource =
+  | HTMLImageElement
+  | HTMLVideoElement
+  | HTMLCanvasElement
+  | ImageBitmap
+  | OffscreenCanvas;
 
 export type ShaderId = 'robidouxsharp' | 'robidoux' | 'fsr';
 
@@ -529,7 +538,7 @@ export class StudioEngine {
   }
 
   private gpuRun(
-    src: CanvasImageSource, sw: number, sh: number, dw: number, dh: number,
+    src: FrameSource, sw: number, sh: number, dw: number, dh: number,
     cp: ChainParams, seed: number
   ): HTMLCanvasElement | null {
     const gl = this.gl;
@@ -612,7 +621,7 @@ export class StudioEngine {
 
   /** Returns a canvas holding the finished frame. Valid until the next call. */
   run(
-    src: CanvasImageSource, sw: number, sh: number, dw: number, dh: number,
+    src: FrameSource, sw: number, sh: number, dw: number, dh: number,
     cp: ChainParams, seed: number
   ): { canvas: HTMLCanvasElement; exact: boolean } | null {
     const w = Math.max(2, Math.round(dw));

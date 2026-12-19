@@ -9,7 +9,7 @@ import {
   clamp, even, formatBytes, formatClock, formatTime,
   makeTestChart, canvasToBlob, probeRecorder, recorderCaps, probeWebCodecs,
   WebMMuxer, opusHead, descBytes, validateWebM,
-  type ShaderId, type ChainParams, type VideoCodec,
+  type ShaderId, type ChainParams, type VideoCodec, type FrameSource,
 } from './studioEngine';
 
 const API_BASE = (
@@ -19,8 +19,10 @@ const API_BASE = (
 ).trim().replace(/\/+$/, '');
 
 const SESSION_KEY = 'rx_studio_session';
-const PARAMS_KEY = 'rx_studio_params_v9';
+const PARAMS_KEY = 'rx_studio_params_v10';
 const VIEW_KEY = 'rx_studio_view';
+const HISTORY_KEY = 'rx_studio_history_v10';
+const PRESET_KEY = 'rx_studio_user_presets';
 const ADVISORY_BYTES = 2 * 1024 * 1024 * 1024;
 
 type NeuralId = 'esrgan' | 'cugan';
@@ -140,6 +142,13 @@ const IDLE: Job = {
   outW: 0, outH: 0, bytes: 0, url: null, kind: null, frames: 0, total: 0, renderFps: 0,
 };
 
+type HistoryItem = {
+  id: string; name: string; thumb: string; params: Params;
+  srcBytes: number; outBytes: number; w: number; h: number;
+  kind: MediaKind; shader: string | null; codec: VideoCodec | null;
+};
+type UserPreset = { id: string; name: string; patch: Partial<Params> };
+
 function readJSON<T>(key: string, fb: T): T {
   if (typeof window === 'undefined') return fb;
   try {
@@ -248,6 +257,7 @@ const IZout = svg(<><circle cx="10.5" cy="10.5" r="6.5" /><path d="M20 20l-4.6-4
 const IFit = svg(<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />);
 const ILock = svg(<><rect x="4.5" y="10.5" width="15" height="10" rx="2.5" /><path d="M8 10.5V7.6a4 4 0 0 1 8 0v2.9" /><circle cx="12" cy="15.4" r="1.2" fill="currentColor" /></>);
 const IChip = svg(<><rect x="6.5" y="6.5" width="11" height="11" rx="2" /><path d="M10 3v3.5M14 3v3.5M10 17.5V21M14 17.5V21M3 10h3.5M3 14h3.5M17.5 10H21M17.5 14H21" /></>);
+const ITrash = svg(<><path d="M4.5 6.5h15M9.5 6.5V4.8a1.3 1.3 0 0 1 1.3-1.3h2.4a1.3 1.3 0 0 1 1.3 1.3v1.7" /><path d="M6.5 6.5 7.4 20a1.4 1.4 0 0 0 1.4 1.3h6.4a1.4 1.4 0 0 0 1.4-1.3l.9-13.5" /></>);
 const IKey = svg(<><circle cx="8" cy="12" r="4" /><path d="M12 12h9M17.5 12v3.2M20 12v2.2" /></>);
 const IOut = svg(<><path d="M14 4.5h4.5a1.5 1.5 0 0 1 1.5 1.5v12a1.5 1.5 0 0 1-1.5 1.5H14" /><path d="M10 8.5 6 12l4 3.5M6 12h9" /></>);
 const ISpark = svg(<><path d="M12 3.5 13.7 9l5.5 1.7-5.5 1.7L12 18l-1.7-5.6L4.8 10.7 10.3 9Z" /><path d="M18.5 3.5v3M20 5h-3" /></>);
@@ -263,6 +273,7 @@ const IOutPt = svg(<><path d="M20 4v16" /><path d="M4 12h11M11 8l4 4-4 4" /></>)
 const ICut = svg(<><circle cx="6" cy="6" r="2.5" /><circle cx="6" cy="18" r="2.5" /><path d="M8.2 7.6 20 18M8.2 16.4 20 6" /></>);
 const IClock = svg(<><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></>);
 const ILayers = svg(<><path d="m12 3 8.5 4.5L12 12 3.5 7.5Z" /><path d="m3.5 12 8.5 4.5L20.5 12" /><path d="m3.5 16.5 8.5 4.5 8.5-4.5" /></>);
+const ISave = svg(<><path d="M5 4.5h11L19.5 8v11a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1.5 0 0 1 4.5 19V6A1.5 1.5 0 0 1 6 4.5Z" /><path d="M8 4.5v5h7v-5M8 20.5v-6h8v6" /></>);
 
 /* ── atoms ───────────────────────────────────────────────────────────────── */
 
@@ -660,6 +671,10 @@ export default function DesktopStudioPage() {
   const [view, setView] = useState<View>(DEFAULT_VIEW);
   const [source, setSource] = useState<Source | null>(null);
   const [job, setJob] = useState<Job>(IDLE);
+  const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [userPresets, setUserPresets] = useState<UserPreset[]>([]);
+  const [presetName, setPresetName] = useState('');
+  const [savingPreset, setSavingPreset] = useState(false);
   const [caps, setCaps] = useState({ av1: null as string | null, vp9: null as string | null, webcodecs: false });
   const [hw, setHw] = useState({ cores: 4, memory: 8, gpu: 'Detecting…' });
   const [clock, setClock] = useState('');
@@ -721,6 +736,8 @@ export default function DesktopStudioPage() {
     const st = readJSON(PARAMS_KEY, DEFAULTS);
     setParams({ ...st, shader: isShaderId(st.shader) ? st.shader : DEFAULT_SHADER });
     setView(readJSON(VIEW_KEY, DEFAULT_VIEW));
+    try { const r = localStorage.getItem(HISTORY_KEY); if (r) setHistory(JSON.parse(r)); } catch { /* ignore */ }
+    try { const r = localStorage.getItem(PRESET_KEY); if (r) setUserPresets(JSON.parse(r)); } catch { /* ignore */ }
 
     const mq = window.matchMedia('(display-mode: standalone)');
     setStandalone(mq.matches || (navigator as unknown as { standalone?: boolean }).standalone === true);
@@ -809,6 +826,8 @@ export default function DesktopStudioPage() {
   useEffect(() => { if (session) writeJSON(SESSION_KEY, session); }, [session]);
   useEffect(() => { writeJSON(PARAMS_KEY, params); }, [params]);
   useEffect(() => { writeJSON(VIEW_KEY, view); }, [view]);
+  useEffect(() => { writeJSON(HISTORY_KEY, history.slice(0, 10)); }, [history]);
+  useEffect(() => { writeJSON(PRESET_KEY, userPresets); }, [userPresets]);
 
   const ensureAudio = useCallback(() => {
     const v = videoRef.current;
@@ -967,7 +986,7 @@ export default function DesktopStudioPage() {
         lastSig = s;
         const { w, h } = previewDims(source);
         try {
-          const raw: CanvasImageSource = isVid && v ? v : source.bitmap!;
+          const raw: FrameSource = isVid && v ? v : source.bitmap!;
           const out = render(raw, source.width, source.height, w, h, Math.floor(t * 60));
           if (stop) break;
           const b = beforeRef.current;
@@ -1440,6 +1459,22 @@ export default function DesktopStudioPage() {
       const url = URL.createObjectURL(result.blob);
       resultRef.current = url;
 
+      const tc = document.createElement('canvas');
+      const ts = 120 / Math.max(w, h);
+      tc.width = Math.max(1, Math.round(w * ts));
+      tc.height = Math.max(1, Math.round(h * ts));
+      const wc2 = workRef.current;
+      if (wc2) tc.getContext('2d')?.drawImage(wc2, 0, 0, tc.width, tc.height);
+
+      setHistory((hh) => [{
+        id: `${Date.now()}`, name: src.file.name,
+        thumb: tc.toDataURL('image/jpeg', 0.6), params: { ...p },
+        srcBytes: src.file.size, outBytes: result!.blob.size, w, h,
+        kind: 'video' as MediaKind,
+        shader: p.doRestore ? engineSpec(p.shader).name : null,
+        codec: result!.codec,
+      }, ...hh].slice(0, 10));
+
       if (timerRef.current) window.clearInterval(timerRef.current);
       setJob({
         status: 'done', stage: 'encode', progress: 100,
@@ -1510,13 +1545,27 @@ export default function DesktopStudioPage() {
       if (resultRef.current) URL.revokeObjectURL(resultRef.current);
       const url = URL.createObjectURL(blob);
       resultRef.current = url;
+
+      const tc = document.createElement('canvas');
+      const ts = 120 / Math.max(tw, th);
+      tc.width = Math.max(1, Math.round(tw * ts));
+      tc.height = Math.max(1, Math.round(th * ts));
+      tc.getContext('2d')?.drawImage(work, 0, 0, tc.width, tc.height);
+
+      const shaderName = p.doRestore ? engineSpec(p.shader).name : null;
+      setHistory((h) => [{
+        id: `${Date.now()}`, name: src.file.name,
+        thumb: tc.toDataURL('image/jpeg', 0.6), params: { ...p, quality: usedQ },
+        srcBytes: src.file.size, outBytes: blob.size, w: tw, h: th,
+        kind: 'image' as MediaKind, shader: shaderName, codec: null,
+      }, ...h].slice(0, 10));
+
       if (timerRef.current) window.clearInterval(timerRef.current);
       setJob({
         status: 'done', stage: 'encode', progress: 100,
         elapsed: performance.now() - started, error: null,
         notice: usedQ !== p.quality ? `Size gate stepped quality to ${usedQ}.` : null,
-        shaderUsed: p.doRestore ? engineSpec(p.shader).name : null,
-        exact: out ? out.exact : false, codec: null, path: null,
+        shaderUsed: shaderName, exact: out ? out.exact : false, codec: null, path: null,
         outW: tw, outH: th, bytes: blob.size, url, kind: 'image',
         frames: 1, total: 1, renderFps: 0,
       });
@@ -1663,6 +1712,17 @@ export default function DesktopStudioPage() {
     sfx.tick();
     toast('Reset to fast defaults.', 'info');
   }, [sfx, toast]);
+
+  const savePreset = useCallback(() => {
+    const name = presetName.trim();
+    if (!name) { toast('Give the preset a name first.', 'warn'); sfx.fail(); return; }
+    const p = paramsRef.current;
+    setUserPresets((u) => [{ id: `${Date.now()}`, name, patch: { ...p } }, ...u].slice(0, 12));
+    setPresetName('');
+    setSavingPreset(false);
+    sfx.success();
+    toast(`Preset saved · ${name}`, 'ok');
+  }, [presetName, sfx, toast]);
 
   const signOut = useCallback(() => {
     cancelRun();
@@ -1996,16 +2056,97 @@ export default function DesktopStudioPage() {
               </div>
             </Panel>
 
-            <Panel title="Look presets" icon={<IWave size={13} />}>
-              <div className="grid grid-cols-2 gap-1.5">
-                {LOOKS.map((p) => (
-                  <button key={p.id} type="button" title={p.hint}
-                    onClick={() => { patch(p.patch); sfx.tick(); toast(`Preset · ${p.name}`, 'info'); }}
-                    className="rounded-lg border border-white/[.07] bg-white/[.02] px-2 py-2 text-left text-[10.5px] font-medium text-[#c9b3a3] transition hover:border-[#c084fc]/40 hover:bg-[#c084fc]/[.08] hover:text-[#f7ece4]">
-                    {p.name}
-                  </button>
-                ))}
+            <Panel title="Look presets" icon={<IWave size={13} />}
+              right={
+                <button type="button" onClick={() => { setSavingPreset((s) => !s); sfx.tick(); }}
+                  className="rounded p-1 text-[#8d7566] transition hover:text-[#a3e635]" aria-label="Save current setup">
+                  <ISave size={13} />
+                </button>
+              }>
+              <div className="space-y-2.5">
+                {savingPreset ? (
+                  <div className="flex gap-1.5">
+                    <input value={presetName} onChange={(e) => setPresetName(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === 'Enter') savePreset(); }}
+                      placeholder="Name this setup…" maxLength={28}
+                      className="min-w-0 flex-1 rounded-lg border border-white/12 bg-[#120d0a] px-2.5 py-1.5 text-[11px] outline-none focus:border-[#a3e635]/50" />
+                    <button type="button" onClick={savePreset}
+                      className="shrink-0 rounded-lg bg-gradient-to-r from-[#a3e635] to-[#22d3ee] px-2.5 text-[11px] font-semibold text-black">Save</button>
+                  </div>
+                ) : null}
+                <div className="grid grid-cols-2 gap-1.5">
+                  {LOOKS.map((p) => (
+                    <button key={p.id} type="button" title={p.hint}
+                      onClick={() => { patch(p.patch); sfx.tick(); toast(`Preset · ${p.name}`, 'info'); }}
+                      className="rounded-lg border border-white/[.07] bg-white/[.02] px-2 py-2 text-left text-[10.5px] font-medium text-[#c9b3a3] transition hover:border-[#c084fc]/40 hover:bg-[#c084fc]/[.08] hover:text-[#f7ece4]">
+                      {p.name}
+                    </button>
+                  ))}
+                </div>
+                {userPresets.length ? (
+                  <>
+                    <div className="h-px bg-white/[.07]" />
+                    <p className="font-mono text-[9.5px] uppercase tracking-wider text-[#8d7566]">Yours</p>
+                    <div className="space-y-1.5">
+                      {userPresets.map((u) => (
+                        <div key={u.id} className="group flex items-center gap-1.5">
+                          <button type="button"
+                            onClick={() => { patch(u.patch); sfx.select(); toast(`Preset · ${u.name}`, 'info'); }}
+                            className="min-w-0 flex-1 truncate rounded-lg border border-[#a3e635]/25 bg-[#a3e635]/[.06] px-2 py-1.5 text-left text-[10.5px] font-medium text-[#bef264] transition hover:bg-[#a3e635]/12">
+                            {u.name}
+                          </button>
+                          <button type="button"
+                            onClick={() => { setUserPresets((a) => a.filter((x) => x.id !== u.id)); sfx.tick(); }}
+                            className="shrink-0 rounded p-1 text-[#6d5a4e] opacity-0 transition hover:text-[#fda4af] group-hover:opacity-100"
+                            aria-label={`Delete preset ${u.name}`}>
+                            <ITrash size={11} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                ) : null}
               </div>
+            </Panel>
+
+            <Panel title="Library" icon={<IFolder size={13} />}
+              right={history.length ? (
+                <button type="button" onClick={() => { setHistory([]); sfx.tick(); toast('Library cleared.', 'info'); }}
+                  className="rounded p-1 text-[#6d5a4e] transition hover:text-[#fda4af]" aria-label="Clear library">
+                  <ITrash size={12} />
+                </button>
+              ) : null}>
+              {history.length === 0 ? (
+                <p className="text-[10.5px] leading-snug text-[#6d5a4e]">Completed runs land here with their full settings. Nothing yet.</p>
+              ) : (
+                <div className="space-y-1.5">
+                  {history.map((h) => (
+                    <div key={h.id} className="group flex items-center gap-2 rounded-lg border border-white/[.06] bg-white/[.02] p-1.5">
+                      <img src={h.thumb} alt="" className="h-9 w-9 shrink-0 rounded object-cover ring-1 ring-white/10" />
+                      <button type="button"
+                        onClick={() => {
+                          setParams({ ...h.params, shader: isShaderId(h.params.shader) ? h.params.shader : DEFAULT_SHADER });
+                          sfx.select();
+                          toast(`Recalled ${h.name}`, 'info');
+                        }}
+                        className="min-w-0 flex-1 text-left">
+                        <p className="flex items-center gap-1 truncate text-[10.5px] font-medium text-[#c9b3a3]">
+                          {h.kind === 'video' ? <IFilm size={10} /> : <IImage size={10} />}
+                          <span className="truncate">{h.name}</span>
+                        </p>
+                        <p className="truncate font-mono text-[9.5px] text-[#6d5a4e]">
+                          {h.shader ? `${h.shader} · ` : ''}{h.w}×{h.h} · {formatBytes(h.outBytes)}
+                        </p>
+                      </button>
+                      <button type="button" onClick={() => { setHistory((a) => a.filter((x) => x.id !== h.id)); sfx.tick(); }}
+                        className="rounded p-1 text-[#6d5a4e] opacity-0 transition hover:text-[#fda4af] group-hover:opacity-100"
+                        aria-label={`Remove ${h.name}`}>
+                        <IClose size={11} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </Panel>
           </aside>
         ) : null}

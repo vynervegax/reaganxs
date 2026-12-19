@@ -1,15 +1,12 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { StudioEngine, clamp, type ChainParams } from './studioEngine';
+import { StudioEngine, clamp, type ChainParams, type FrameSource } from './studioEngine';
 
 /* ══════════════════════════════════════════════════════════════════════════
    Pipeline hook. Owns the engine lifecycle, a decode pool that overlaps
    per-frame seek latency, and a governor that sheds optional passes before
    it ever touches resolution.
-
-   The GPU chain does the pixel work, so main-thread cost per frame is a few
-   milliseconds — a worker would add serialisation fragility for no gain.
    ══════════════════════════════════════════════════════════════════════════ */
 
 export type PipelineStats = {
@@ -157,7 +154,7 @@ export function useStudioPipeline(params: ChainParams, fps: number, active: bool
   }, [active]);
 
   const render = useCallback((
-    src: CanvasImageSource, sw: number, sh: number, dw: number, dh: number, seed: number
+    src: FrameSource, sw: number, sh: number, dw: number, dh: number, seed: number
   ): FrameResult | null => {
     const e = engineRef.current;
     if (!e) return null;
