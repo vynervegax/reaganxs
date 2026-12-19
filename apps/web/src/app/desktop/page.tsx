@@ -1,32 +1,16 @@
-//desktop PWA — ReaganXS Studio
 'use client';
 
 import {
   useCallback, useEffect, useMemo, useRef, useState,
   type CSSProperties, type PointerEvent as RPointerEvent,
 } from 'react';
+import { useStudioPipeline, DecodePool } from './useStudioPipeline';
 import {
-  createStudioPipeline, DecodePool, FAST_DEFAULTS,
-  type StudioPipeline, type ChainParams, type PipelineMode, type ShaderId,
-} from './useStudioPipeline';
-
-/* ══════════════════════════════════════════════════════════════════════════
-   Desktop PWA only. Nothing here calls the backend compression service —
-   the web pipeline is untouched.
-
-   Restoration is three real WebGL2 kernels: EWA-RobidouxSharp, EWA-Robidoux
-   and FSR 1.0 (EASU → RCAS). Real-ESRGAN and Real-CUGAN hold the neural slots
-   as declared placeholders until weights ship.
-
-   All frame work goes through createStudioPipeline(): a Worker on an
-   OffscreenCanvas with the whole chain fused into shaders, falling back to
-   band-split workers or the main thread. Preview, offline export, live
-   capture and stills share it, so what you compare is what you download.
-
-   OFFLINE  DecodePool primes lane k+1 while lane k renders → VideoFrame(i/fps)
-   LIVE     canvas.captureStream + MediaRecorder (realtime fallback)
-   AV1 first, VP9 only fallback. VP8 and H.264 are never selected.
-   ══════════════════════════════════════════════════════════════════════════ */
+  clamp, even, formatBytes, formatClock, formatTime,
+  makeTestChart, canvasToBlob, probeRecorder, recorderCaps, probeWebCodecs,
+  WebMMuxer, opusHead, descBytes, validateWebM,
+  type ShaderId, type ChainParams, type VideoCodec,
+} from './studioEngine';
 
 const API_BASE = (
   process.env.NEXT_PUBLIC_API_URL ||
@@ -35,21 +19,16 @@ const API_BASE = (
 ).trim().replace(/\/+$/, '');
 
 const SESSION_KEY = 'rx_studio_session';
-const PARAMS_KEY = 'rx_studio_params_v7';
-const HISTORY_KEY = 'rx_studio_history_v7';
+const PARAMS_KEY = 'rx_studio_params_v8';
 const VIEW_KEY = 'rx_studio_view';
-const PRESET_KEY = 'rx_studio_user_presets';
-const LARGE_ADVISORY_BYTES = 2 * 1024 * 1024 * 1024;
-
-function audioDecodeBudget(): number {
-  const gb = (navigator as unknown as { deviceMemory?: number })?.deviceMemory ?? 4;
-  return Math.max(256, Math.min(3072, gb * 256)) * 1024 * 1024;
-}
-
-/* ── engines ─────────────────────────────────────────────────────────────── */
 
 type NeuralId = 'esrgan' | 'cugan';
 type EngineId = ShaderId | NeuralId;
+type Tier = 'demo' | 'free' | 'premium' | 'desktop';
+type Resolution = 'source' | 480 | 720 | 1080 | 1440 | 2160;
+type ExportMode = 'offline' | 'live';
+type QualityMode = 'speed' | 'balanced' | 'performance';
+type MediaKind = 'image' | 'video';
 
 type EngineSpec = {
   id: EngineId; name: string; family: string; note: string; detail: string;
@@ -58,252 +37,107 @@ type EngineSpec = {
 
 const ENGINES: readonly EngineSpec[] = [
   {
-    id: 'robidouxsharp',
-    name: 'EWA · RobidouxSharp',
-    family: 'Keys cubic · B 0.262 / C 0.369',
-    note: 'Tighter support. Recovers edge bite without Lanczos ringing.',
-    detail: 'RobidouxSharp Keys cubic under an elliptical-weighted-average gather. Sharper lobes than plain Robidoux — first choice for live action and archival sources that need more edge definition.',
+    id: 'robidouxsharp', name: 'EWA · RobidouxSharp', family: 'Keys cubic · B 0.262 / C 0.369',
+    note: 'Tighter support. Edge bite without Lanczos ringing.',
+    detail: 'RobidouxSharp Keys cubic under an elliptical-weighted-average gather. Sharper lobes than plain Robidoux — first choice for live action and sources that need more edge definition.',
     live: true, speed: 90, quality: 88, accent: '#22d3ee',
   },
   {
-    id: 'robidoux',
-    name: 'EWA · Robidoux',
-    family: 'Keys cubic · B 0.378 / C 0.311',
-    note: 'Softer lobes. Avoids amplifying compression artefacts.',
-    detail: 'Robidoux Keys cubic under the same EWA gather. Gentler lobes than RobidouxSharp — best on noisy, archival or low-bitrate sources.',
+    id: 'robidoux', name: 'EWA · Robidoux', family: 'Keys cubic · B 0.378 / C 0.311',
+    note: 'Softer lobes. Does not amplify compression artefacts.',
+    detail: 'Robidoux Keys cubic under the same EWA gather. Gentler lobes — best on noisy, archival or low-bitrate sources.',
     live: true, speed: 92, quality: 80, accent: '#c084fc',
   },
   {
-    id: 'fsr',
-    name: 'FSR 1.0',
-    family: 'EASU → RCAS',
-    note: 'Edge-directed upsample then robust contrast sharpen.',
-    detail: 'EASU builds an anisotropic lanczos2 kernel oriented by the local luma gradient, then RCAS sharpens without halos. Two draw calls, the cheapest restoring path — the default.',
+    id: 'fsr', name: 'FSR 1.0', family: 'EASU → RCAS',
+    note: 'Edge-directed upsample, then robust contrast sharpen.',
+    detail: 'EASU builds an anisotropic lanczos2 kernel oriented by the local luma gradient, then RCAS sharpens without halos. Two draw calls — the cheapest restoring path, and the default.',
     live: true, speed: 96, quality: 84, accent: '#a3e635',
   },
   {
-    id: 'esrgan',
-    name: 'Real-ESRGAN',
-    family: 'RRDB · 4× · neural slot',
+    id: 'esrgan', name: 'Real-ESRGAN', family: 'RRDB · 4× · neural slot',
     note: 'Placeholder. Weights not shipped in this build.',
-    detail: 'Reserved neural slot. When weights land it runs through ONNX on stills and the poster frame — never per video frame.',
+    detail: 'Reserved neural slot. When weights land it runs on stills and the poster frame — never per video frame.',
     live: false, speed: 34, quality: 93, accent: '#e879f9',
   },
   {
-    id: 'cugan',
-    name: 'Real-CUGAN',
-    family: 'UNet · 2–4× · neural slot',
+    id: 'cugan', name: 'Real-CUGAN', family: 'UNet · 2–4× · neural slot',
     note: 'Placeholder. Weights not shipped in this build.',
     detail: 'Reserved neural slot for anime and line-art. Denoise levels 1–3 will expose a conservative-to-aggressive range once weights land.',
     live: false, speed: 58, quality: 88, accent: '#fbbf24',
   },
-] as const;
-
-const SHADERS = ENGINES.filter((e) => e.live);
-const DEFAULT_SHADER: ShaderId = FAST_DEFAULTS.shader;
-
-function isShaderId(v: unknown): v is ShaderId {
-  return v === 'robidouxsharp' || v === 'robidoux' || v === 'fsr';
-}
-function engineSpec(id: EngineId): EngineSpec {
-  return ENGINES.find((e) => e.id === id) ?? ENGINES[0];
-}
-
-/* ── params ──────────────────────────────────────────────────────────────── */
-
-type Tier = 'demo' | 'free' | 'premium' | 'desktop';
-type MediaKind = 'image' | 'video';
-type VideoCodec = 'av1' | 'vp9';
-type Resolution = 'source' | 480 | 720 | 1080 | 1440 | 2160;
-type RateMode = 'bitrate' | 'target';
-type ExportMode = 'offline' | 'live';
-type QualityMode = 'speed' | 'balanced' | 'performance';
-
-type Params = {
-  shader: ShaderId; doRestore: boolean; antiring: number; scale: 1 | 2 | 4;
-  denoise: number; deband: number; contrast: number; saturation: number;
-  sharpen: number; grain: number;
-  format: 'png' | 'jpeg' | 'webp'; quality: number; optimize: boolean;
-  codec: VideoCodec; fps: 12 | 24 | 30 | 48 | 60;
-  rateMode: RateMode; bitrate: number; targetMB: number;
-  resolution: Resolution; maxSide: number;
-  speed: 0.25 | 0.5 | 1 | 1.5 | 2 | 4;
-  audio: boolean; monitor: boolean;
-  exportMode: ExportMode; qualityMode: QualityMode;
-  decodeLanes: number;
-};
-
-type View = { split: number; zoom: number; grid: boolean; checker: boolean; panX: number; panY: number };
-type Session = { email: string; tier: Tier; demo: boolean; token?: string };
-
-type Source = {
-  kind: MediaKind; file: File; url: string;
-  width: number; height: number; duration: number;
-  bitmap: ImageBitmap | null;
-};
-
-type Job = {
-  status: 'idle' | 'running' | 'done' | 'error';
-  phase: string; stage: string; progress: number; elapsed: number;
-  error: string | null; notice: string | null;
-  shaderUsed: string | null; shaderExact: boolean;
-  codecUsed: VideoCodec | null; pathUsed: ExportMode | null;
-  outW: number; outH: number; outBytes: number;
-  url: string | null; kind: MediaKind | null; mime: string | null;
-  frames: number; totalFrames: number; renderFps: number;
-};
-
-type HistoryItem = {
-  id: string; name: string; at: number; thumb: string; params: Params;
-  srcBytes: number; outBytes: number; w: number; h: number;
-  kind: MediaKind; shader: string | null; codec: VideoCodec | null;
-  path: ExportMode | null; duration: number;
-};
-
-type UserPreset = { id: string; name: string; patch: Partial<Params> };
-
-const DEFAULT_PARAMS: Params = {
-  shader: FAST_DEFAULTS.shader,
-  doRestore: FAST_DEFAULTS.doRestore,
-  antiring: FAST_DEFAULTS.antiring,
-  scale: 2,
-  denoise: FAST_DEFAULTS.denoise,
-  deband: FAST_DEFAULTS.deband,
-  contrast: FAST_DEFAULTS.contrast,
-  saturation: FAST_DEFAULTS.saturation,
-  sharpen: FAST_DEFAULTS.sharpen,
-  grain: FAST_DEFAULTS.grain,
-  format: 'webp', quality: 88, optimize: true,
-  codec: 'av1', fps: FAST_DEFAULTS.fps, rateMode: 'bitrate',
-  bitrate: FAST_DEFAULTS.bitrate, targetMB: 25,
-  resolution: FAST_DEFAULTS.resolution, maxSide: FAST_DEFAULTS.maxSide, speed: 1,
-  audio: true, monitor: false,
-  exportMode: FAST_DEFAULTS.exportMode, qualityMode: FAST_DEFAULTS.qualityMode,
-  decodeLanes: FAST_DEFAULTS.decodeLanes,
-};
-
-const DEFAULT_VIEW: View = { split: 50, zoom: 1, grid: false, checker: true, panX: 0, panY: 0 };
-
-function chainOf(p: Params): ChainParams {
-  return {
-    shader: p.shader, doRestore: p.doRestore, antiring: p.antiring,
-    denoise: p.denoise, deband: p.deband, contrast: p.contrast,
-    saturation: p.saturation, sharpen: p.sharpen, grain: p.grain,
-  };
-}
-
-function modeSettings(mode: QualityMode): Partial<Params> {
-  if (mode === 'speed') {
-    return { resolution: 720, fps: 24, bitrate: 4, denoise: 0, sharpen: 0, deband: 6, grain: 0, contrast: 0, saturation: 0, shader: 'fsr', exportMode: 'live' };
-  }
-  if (mode === 'performance') {
-    return { resolution: 1080, fps: 30, bitrate: 14, denoise: 24, sharpen: 38, deband: 20, shader: 'robidouxsharp', exportMode: 'offline' };
-  }
-  return { resolution: 720, fps: 30, bitrate: 6, denoise: 0, sharpen: 18, deband: 8, grain: 0, contrast: 2, saturation: 2, shader: 'fsr', exportMode: 'offline' };
-}
-
-const LOOK_PRESETS: { id: string; name: string; hint: string; patch: Partial<Params> }[] = [
-  { id: 'cinema', name: 'Cinema', hint: 'Live action, 1080p and up', patch: { shader: 'robidouxsharp', antiring: 85, denoise: 18, deband: 14, contrast: 4, saturation: 5, sharpen: 30, grain: 0 } },
-  { id: 'archival', name: 'Archival', hint: 'Noisy, old, low bitrate', patch: { shader: 'robidoux', antiring: 70, denoise: 48, deband: 30, contrast: 5, saturation: 4, sharpen: 24, grain: 4 } },
-  { id: 'lineart', name: 'Line art', hint: 'Anime, flat regions, hard edges', patch: { shader: 'fsr', antiring: 75, denoise: 26, deband: 30, contrast: 6, saturation: 10, sharpen: 48, grain: 0 } },
-  { id: 'screen', name: 'Screen / text', hint: 'Preserve glyphs, kill banding', patch: { shader: 'fsr', antiring: 90, denoise: 0, deband: 46, contrast: 3, saturation: 0, sharpen: 62, grain: 0 } },
-  { id: 'film', name: 'Film grain', hint: 'Soft grade, synthetic grain', patch: { shader: 'robidoux', antiring: 65, denoise: 30, deband: 22, contrast: 9, saturation: -6, sharpen: 22, grain: 26 } },
-  { id: 'motion', name: 'Smooth motion', hint: 'Cheapest chain, 60 fps headroom', patch: { shader: 'fsr', denoise: 0, deband: 6, contrast: 2, saturation: 3, sharpen: 0, grain: 0, resolution: 720, fps: 60 } },
-  { id: 'archive', name: 'Archive master', hint: 'Source resolution, high bitrate', patch: { shader: 'robidouxsharp', antiring: 88, denoise: 10, deband: 14, contrast: 0, saturation: 0, sharpen: 16, grain: 0, resolution: 'source', maxSide: 3840, bitrate: 32, rateMode: 'bitrate' } },
-  { id: 'neutral', name: 'Neutral', hint: 'Resample only, no shaping', patch: { denoise: 0, deband: 0, contrast: 0, saturation: 0, sharpen: 0, grain: 0 } },
 ];
 
-const STAGES = ['decode', 'shader', 'grade', 'sharpen', 'encode'] as const;
+const SHADERS = ENGINES.filter((e) => e.live);
+const engineSpec = (id: EngineId) => ENGINES.find((e) => e.id === id) ?? ENGINES[0];
+const isShaderId = (v: unknown): v is ShaderId =>
+  v === 'robidouxsharp' || v === 'robidoux' || v === 'fsr';
 
-const ACCEPT = [
-  'video/*', 'image/*',
-  '.mp4', '.webm', '.mov', '.mkv', '.m4v', '.avi', '.ts',
-  '.png', '.jpg', '.jpeg', '.webp', '.avif', '.gif', '.bmp', '.tif', '.tiff',
-].join(',');
+type Params = ChainParams & {
+  scale: 1 | 2 | 4;
+  format: 'png' | 'jpeg' | 'webp'; quality: number; optimize: boolean;
+  codec: VideoCodec; fps: 12 | 24 | 30 | 48 | 60;
+  bitrate: number; resolution: Resolution; maxSide: number;
+  speed: 0.5 | 1 | 1.5 | 2;
+  audio: boolean; monitor: boolean; decodeLanes: number;
+  exportMode: ExportMode; qualityMode: QualityMode;
+};
 
-/* ── codec probes ────────────────────────────────────────────────────────── */
+const DEFAULTS: Params = {
+  shader: 'fsr', doRestore: true, antiring: 70,
+  denoise: 0, deband: 8, contrast: 2, saturation: 2, sharpen: 18, grain: 0,
+  scale: 2, format: 'webp', quality: 88, optimize: true,
+  codec: 'av1', fps: 30, bitrate: 6, resolution: 720, maxSide: 1920,
+  speed: 1, audio: true, monitor: false, decodeLanes: 3,
+  exportMode: 'offline', qualityMode: 'balanced',
+};
 
-const AV1_MR = ['av01.0.09M.08', 'av01.0.08M.08', 'av01.0.05M.08', 'av01.0.04M.08', 'av01'];
-const AV1_WC = ['av01.0.09M.08', 'av01.0.08M.08', 'av01.0.05M.08', 'av01.0.04M.08'];
-const VP9_WC = ['vp09.00.51.08', 'vp09.00.41.08', 'vp09.00.40.08', 'vp09.00.31.08'];
+const MODE_PATCH: Record<QualityMode, Partial<Params>> = {
+  speed: { resolution: 720, fps: 24, bitrate: 4, denoise: 0, sharpen: 0, deband: 6, grain: 0, contrast: 0, saturation: 0, shader: 'fsr', exportMode: 'live' },
+  balanced: { resolution: 720, fps: 30, bitrate: 6, denoise: 0, sharpen: 18, deband: 8, grain: 0, contrast: 2, saturation: 2, shader: 'fsr', exportMode: 'offline' },
+  performance: { resolution: 1080, fps: 30, bitrate: 14, denoise: 24, sharpen: 38, deband: 20, shader: 'robidouxsharp', exportMode: 'offline' },
+};
 
-function probeRecorder(pref: VideoCodec, audio: boolean) {
-  if (typeof MediaRecorder === 'undefined') return null;
-  const order: VideoCodec[] = pref === 'av1' ? ['av1', 'vp9'] : ['vp9', 'av1'];
-  for (const c of order) {
-    for (const id of c === 'av1' ? AV1_MR : ['vp9']) {
-      const m = `video/webm;codecs=${id}${audio ? ',opus' : ''}`;
-      if (MediaRecorder.isTypeSupported(m)) return { mime: m, codec: c };
-    }
-  }
-  return null;
-}
+const LOOKS: { id: string; name: string; hint: string; patch: Partial<Params> }[] = [
+  { id: 'cinema', name: 'Cinema', hint: 'Live action, 1080p and up', patch: { shader: 'robidouxsharp', antiring: 85, denoise: 18, deband: 14, contrast: 4, saturation: 5, sharpen: 30, grain: 0 } },
+  { id: 'archival', name: 'Archival', hint: 'Noisy, old, low bitrate', patch: { shader: 'robidoux', antiring: 70, denoise: 48, deband: 30, contrast: 5, saturation: 4, sharpen: 24, grain: 4 } },
+  { id: 'lineart', name: 'Line art', hint: 'Anime, flat fills, hard edges', patch: { shader: 'fsr', antiring: 75, denoise: 26, deband: 30, contrast: 6, saturation: 10, sharpen: 48, grain: 0 } },
+  { id: 'screen', name: 'Screen / text', hint: 'Preserve glyphs, kill banding', patch: { shader: 'fsr', antiring: 90, denoise: 0, deband: 46, contrast: 3, saturation: 0, sharpen: 62, grain: 0 } },
+  { id: 'film', name: 'Film grain', hint: 'Soft grade, synthetic grain', patch: { shader: 'robidoux', antiring: 65, denoise: 30, deband: 22, contrast: 9, saturation: -6, sharpen: 22, grain: 26 } },
+  { id: 'flat', name: 'Neutral', hint: 'Resample only, no shaping', patch: { denoise: 0, deband: 0, contrast: 0, saturation: 0, sharpen: 0, grain: 0 } },
+];
 
-function recorderCaps() {
-  if (typeof MediaRecorder === 'undefined') return { av1: null as string | null, vp9: null as string | null };
-  let av1: string | null = null;
-  for (const id of AV1_MR) {
-    if (MediaRecorder.isTypeSupported(`video/webm;codecs=${id},opus`)) { av1 = id; break; }
-  }
-  return { av1, vp9: MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus') ? 'vp9' : null };
-}
+type View = { split: number; zoom: number; grid: boolean; checker: boolean; panX: number; panY: number };
+const DEFAULT_VIEW: View = { split: 50, zoom: 1, grid: false, checker: true, panX: 0, panY: 0 };
 
-async function probeWebCodecs(
-  pref: VideoCodec, w: number, h: number, fps: number, bitrate: number
-): Promise<{ codec: string; codecKind: VideoCodec } | null> {
-  if (typeof window === 'undefined' || !('VideoEncoder' in window)) return null;
-  const VE = (window as unknown as {
-    VideoEncoder: { isConfigSupported: (c: unknown) => Promise<{ supported?: boolean }> };
-  }).VideoEncoder;
-  const order: VideoCodec[] = pref === 'av1' ? ['av1', 'vp9'] : ['vp9', 'av1'];
-  for (const kind of order) {
-    for (const codec of kind === 'av1' ? AV1_WC : VP9_WC) {
-      try {
-        const r = await VE.isConfigSupported({
-          codec, width: w, height: h, bitrate, framerate: fps,
-          latencyMode: 'quality', hardwareAcceleration: 'no-preference',
-        });
-        if (r?.supported) return { codec, codecKind: kind };
-      } catch { /* next */ }
-    }
-  }
-  return null;
-}
+type Session = { email: string; tier: Tier; demo: boolean };
+type Source = {
+  kind: MediaKind; file: File; url: string;
+  width: number; height: number; duration: number; bitmap: ImageBitmap | null;
+};
+type Job = {
+  status: 'idle' | 'running' | 'done' | 'error';
+  stage: string; progress: number; elapsed: number;
+  error: string | null; notice: string | null;
+  shaderUsed: string | null; exact: boolean;
+  codec: VideoCodec | null; path: ExportMode | null;
+  outW: number; outH: number; bytes: number; url: string | null;
+  kind: MediaKind | null; frames: number; total: number; renderFps: number;
+};
+const IDLE_JOB: Job = {
+  status: 'idle', stage: '', progress: 0, elapsed: 0, error: null, notice: null,
+  shaderUsed: null, exact: false, codec: null, path: null,
+  outW: 0, outH: 0, bytes: 0, url: null, kind: null, frames: 0, total: 0, renderFps: 0,
+};
 
-/* ── helpers ─────────────────────────────────────────────────────────────── */
-
-const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
-const even = (n: number) => Math.max(2, Math.round(n / 2) * 2);
-
-function formatBytes(n: number) {
-  if (!n || n <= 0) return '0 B';
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 ** 2) return `${(n / 1024).toFixed(1)} KB`;
-  if (n < 1024 ** 3) return `${(n / 1024 ** 2).toFixed(2)} MB`;
-  return `${(n / 1024 ** 3).toFixed(2)} GB`;
-}
-function formatClock(ms: number) {
-  const s = Math.floor(ms / 1000);
-  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
-  return h > 0
-    ? `${h}:${String(m).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
-    : `${String(m).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
-}
-function formatTime(sec: number) {
-  if (!isFinite(sec) || sec < 0) sec = 0;
-  const m = Math.floor(sec / 60), s = Math.floor(sec % 60), cs = Math.floor((sec % 1) * 100);
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
-}
 function readJSON<T>(key: string, fb: T): T {
   if (typeof window === 'undefined') return fb;
   try {
     const raw = localStorage.getItem(key);
     if (!raw) return fb;
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && fb && typeof fb === 'object') {
-      return { ...(fb as object), ...(parsed as object) } as T;
-    }
-    return parsed as T;
+    const p = JSON.parse(raw);
+    if (p && typeof p === 'object' && !Array.isArray(p)) return { ...(fb as object), ...(p as object) } as T;
+    return fb;
   } catch { return fb; }
 }
 function writeJSON(key: string, v: unknown) {
@@ -319,377 +153,113 @@ function targetDims(src: Source, p: Params) {
   const s = Math.min(1, cap / Math.max(src.width, src.height));
   return { w: even(src.width * s), h: even(src.height * s) };
 }
-function effectiveBitrate(p: Params, span: number) {
-  const dur = Math.max(0.1, span / p.speed);
-  if (p.rateMode === 'target') {
-    const v = (p.targetMB * 1024 * 1024 * 8) / dur - (p.audio ? 96_000 : 0);
-    return Math.round(clamp(v, 200_000, 120_000_000));
-  }
-  return Math.round(p.bitrate * 1_000_000);
-}
-function chartNoise(i: number) {
-  let x = (i ^ 0x9e3779b9) >>> 0;
-  x = Math.imul(x ^ (x >>> 15), 0x85ebca6b) >>> 0;
-  x = Math.imul(x ^ (x >>> 13), 0xc2b2ae35) >>> 0;
-  return (((x ^ (x >>> 16)) >>> 0) / 4294967295) - 0.5;
-}
-function canvasToBlob(c: HTMLCanvasElement, type: string, q: number): Promise<Blob> {
-  return new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('Encode failed'))), type, q));
+function audioBudget() {
+  const gb = (navigator as unknown as { deviceMemory?: number })?.deviceMemory ?? 4;
+  return Math.max(256, Math.min(3072, gb * 256)) * 1024 * 1024;
 }
 
-/* ── EBML / WebM muxer ───────────────────────────────────────────────────── */
+/* ── sound ───────────────────────────────────────────────────────────────── */
 
-class Bytes {
-  buf: Uint8Array; len = 0;
-  constructor(cap = 4096) { this.buf = new Uint8Array(cap); }
-  private need(n: number) {
-    if (this.len + n <= this.buf.length) return;
-    let cap = this.buf.length * 2;
-    while (cap < this.len + n) cap *= 2;
-    const nb = new Uint8Array(cap); nb.set(this.buf.subarray(0, this.len)); this.buf = nb;
+class Sfx {
+  private ctx: AudioContext | null = null;
+  muted = false;
+  private ensure() {
+    if (typeof window === 'undefined') return null;
+    try {
+      if (!this.ctx) {
+        const C = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        if (!C) return null;
+        this.ctx = new C();
+      }
+      if (this.ctx.state === 'suspended') void this.ctx.resume();
+      return this.ctx;
+    } catch { return null; }
   }
-  u8(v: number) { this.need(1); this.buf[this.len++] = v & 0xff; }
-  raw(a: Uint8Array) { this.need(a.length); this.buf.set(a, this.len); this.len += a.length; }
-  str(s: string) { for (let i = 0; i < s.length; i++) this.u8(s.charCodeAt(i)); }
-  id(a: number[]) { for (const v of a) this.u8(v); }
-  uintBE(v: number, n: number) { for (let i = n - 1; i >= 0; i--) this.u8(Math.floor(v / 2 ** (8 * i))); }
-  int16(v: number) { const x = v < 0 ? v + 65536 : v; this.u8((x >> 8) & 0xff); this.u8(x & 0xff); }
-  f64(v: number) { const b = new Uint8Array(8); new DataView(b.buffer).setFloat64(0, v); this.raw(b); }
-  vint(v: number) {
-    let len = 1;
-    while (len < 8 && v >= 2 ** (7 * len) - 1) len++;
-    for (let i = len - 1; i >= 0; i--) this.u8(Math.floor(v / 2 ** (8 * i)));
-    this.buf[this.len - len] |= 1 << (8 - len);
+  tone(f: number, d = 0.07, t: OscillatorType = 'sine', g = 0.022) {
+    if (this.muted) return;
+    const c = this.ensure(); if (!c) return;
+    const now = c.currentTime;
+    const o = c.createOscillator();
+    const gain = c.createGain();
+    o.type = t; o.frequency.setValueAtTime(f, now);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(g, now + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + d);
+    o.connect(gain); gain.connect(c.destination);
+    o.start(now); o.stop(now + d + 0.03);
   }
-  el(id: number[], p: Bytes) { this.id(id); this.vint(p.len); this.raw(p.view()); }
-  elU(id: number[], v: number) {
-    let n = 1; while (n < 8 && v >= 2 ** (8 * n)) n++;
-    const p = new Bytes(n); p.uintBE(v, n); this.el(id, p);
-  }
-  elF(id: number[], v: number) { const p = new Bytes(8); p.f64(v); this.el(id, p); }
-  elS(id: number[], s: string) { const p = new Bytes(s.length || 1); p.str(s); this.el(id, p); }
-  elB(id: number[], b: Uint8Array) { const p = new Bytes(b.length || 1); p.raw(b); this.el(id, p); }
-  view() { return this.buf.subarray(0, this.len); }
-  take(): ArrayBuffer {
-    const c = new Uint8Array(this.len);
-    c.set(this.view());
-    return c.buffer;
-  }
-}
-
-function opusHead(channels: number, preSkip: number, rate: number) {
-  const b = new Uint8Array(19);
-  const dv = new DataView(b.buffer);
-  const tag = 'OpusHead';
-  for (let i = 0; i < 8; i++) b[i] = tag.charCodeAt(i);
-  b[8] = 1; b[9] = channels;
-  dv.setUint16(10, preSkip, true);
-  dv.setUint32(12, rate, true);
-  dv.setInt16(16, 0, true);
-  b[18] = 0;
-  return b;
-}
-
-type MuxCfg = {
-  videoCodecId: 'V_AV1' | 'V_VP9';
-  videoPrivate?: Uint8Array | null;
-  width: number; height: number; fps: number; durationMs: number;
-  audio?: { head: Uint8Array; codecDelayNs: number } | null;
-};
-
-class WebMMuxer {
-  private parts: BlobPart[] = [];
-  private cluster: Bytes | null = null;
-  private clusterMs = 0;
-
-  constructor(cfg: MuxCfg) {
-    const head = new Bytes(512);
-    const ebml = new Bytes(64);
-    ebml.elU([0x42, 0x86], 1); ebml.elU([0x42, 0xF7], 1);
-    ebml.elU([0x42, 0xF2], 4); ebml.elU([0x42, 0xF3], 8);
-    ebml.elS([0x42, 0x82], 'webm');
-    ebml.elU([0x42, 0x87], 2); ebml.elU([0x42, 0x85], 2);
-    head.el([0x1A, 0x45, 0xDF, 0xA3], ebml);
-
-    head.id([0x18, 0x53, 0x80, 0x67]);
-    head.raw(new Uint8Array([0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]));
-
-    const info = new Bytes(96);
-    info.elU([0x2A, 0xD7, 0xB1], 1_000_000);
-    info.elF([0x44, 0x89], Math.max(1, cfg.durationMs));
-    info.elS([0x4D, 0x80], 'ReaganXS Studio');
-    info.elS([0x57, 0x41], 'ReaganXS Studio');
-    head.el([0x15, 0x49, 0xA9, 0x66], info);
-
-    const tracks = new Bytes(320);
-    const v = new Bytes(128);
-    v.elU([0xD7], 1); v.elU([0x73, 0xC5], 1); v.elU([0x83], 1);
-    v.elS([0x86], cfg.videoCodecId);
-    v.elU([0x23, 0xE3, 0x83], Math.round(1e9 / cfg.fps));
-    if (cfg.videoPrivate?.length) v.elB([0x63, 0xA2], cfg.videoPrivate);
-    const vid = new Bytes(24);
-    vid.elU([0xB0], cfg.width); vid.elU([0xBA], cfg.height);
-    v.el([0xE0], vid);
-    tracks.el([0xAE], v);
-
-    if (cfg.audio) {
-      const a = new Bytes(160);
-      a.elU([0xD7], 2); a.elU([0x73, 0xC5], 2); a.elU([0x83], 2);
-      a.elS([0x86], 'A_OPUS');
-      a.elB([0x63, 0xA2], cfg.audio.head);
-      a.elU([0x56, 0xAA], cfg.audio.codecDelayNs);
-      a.elU([0x56, 0xBB], 80_000_000);
-      const aud = new Bytes(24);
-      aud.elF([0xB5], 48000); aud.elU([0x9F], 2);
-      a.el([0xE1], aud);
-      tracks.el([0xAE], a);
-    }
-    head.el([0x16, 0x54, 0xAE, 0x6B], tracks);
-    this.parts.push(head.take());
-  }
-
-  private flush() {
-    if (!this.cluster) return;
-    const wrapped = new Bytes(this.cluster.len + 12);
-    wrapped.el([0x1F, 0x43, 0xB6, 0x75], this.cluster);
-    this.parts.push(wrapped.take());
-    this.cluster = null;
-  }
-  private open(ms: number) {
-    this.flush();
-    this.cluster = new Bytes(1 << 18);
-    this.clusterMs = Math.max(0, Math.round(ms));
-    this.cluster.elU([0xE7], this.clusterMs);
-  }
-  add(track: number, data: Uint8Array, us: number, key: boolean) {
-    const ms = Math.round(us / 1000);
-    if (!this.cluster || (track === 1 && key) || ms - this.clusterMs > 1000) this.open(ms);
-    let rel = ms - this.clusterMs;
-    if (rel < -32000 || rel > 32000) { this.open(ms); rel = 0; }
-    const b = new Bytes(data.length + 8);
-    b.vint(track); b.int16(rel); b.u8(key ? 0x80 : 0x00); b.raw(data);
-    this.cluster!.el([0xA3], b);
-  }
-  finish() {
-    this.flush();
-    return new Blob(this.parts, { type: 'video/webm' });
-  }
-}
-
-function descBytes(d: unknown): Uint8Array | null {
-  if (!d) return null;
-  if (d instanceof ArrayBuffer) return new Uint8Array(d);
-  if (ArrayBuffer.isView(d)) return new Uint8Array(d.buffer.slice(d.byteOffset, d.byteOffset + d.byteLength));
-  return null;
-}
-
-async function validateWebM(blob: Blob, w: number, expectDur: number) {
-  if (blob.size < 4096) return false;
-  const url = URL.createObjectURL(blob);
-  const v = document.createElement('video');
-  v.preload = 'metadata'; v.muted = true;
-  const ok = await new Promise<boolean>((res) => {
-    const t = window.setTimeout(() => res(false), 9000);
-    v.onloadedmetadata = () => {
-      window.clearTimeout(t);
-      const d = v.duration;
-      const durOk = !isFinite(d) || (d > expectDur * 0.6 && d < expectDur * 1.6);
-      res(v.videoWidth === w && durOk);
-    };
-    v.onerror = () => { window.clearTimeout(t); res(false); };
-    v.src = url;
-  });
-  v.removeAttribute('src'); v.load();
-  URL.revokeObjectURL(url);
-  return ok;
-}
-
-/* ── test chart ──────────────────────────────────────────────────────────── */
-
-async function makeTestChart(): Promise<Blob> {
-  const S = 620;
-  const c = document.createElement('canvas'); c.width = S; c.height = S;
-  const x = c.getContext('2d')!;
-  const bg = x.createLinearGradient(0, 0, S, S);
-  bg.addColorStop(0, '#1b1410'); bg.addColorStop(1, '#0e0b09');
-  x.fillStyle = bg; x.fillRect(0, 0, S, S);
-
-  const ramp = x.createLinearGradient(24, 0, S - 24, 0);
-  ramp.addColorStop(0, '#120d0a'); ramp.addColorStop(0.5, '#6b5a4d'); ramp.addColorStop(1, '#f7ece4');
-  x.fillStyle = ramp; x.fillRect(24, 24, S - 48, 62);
-
-  const hue = x.createLinearGradient(24, 0, S - 24, 0);
-  ['#f97316', '#fbbf24', '#a3e635', '#22d3ee', '#c084fc', '#e879f9', '#fb7185']
-    .forEach((h, i, a) => hue.addColorStop(i / (a.length - 1), h));
-  x.fillStyle = hue; x.fillRect(24, 96, S - 48, 34);
-
-  x.save(); x.translate(24, 152);
-  for (let g = 0; g < 6; g++) {
-    const bw = (S - 48) / 6;
-    for (let i = 0; i < 22; i++) {
-      const lw = 1 + g * 0.55;
-      x.fillStyle = i % 2 ? '#f7ece4' : '#17110d';
-      x.fillRect(g * bw + i * lw * 2, 0, lw, 86);
-    }
-  }
-  x.restore();
-
-  x.strokeStyle = '#c084fc'; x.lineWidth = 1.4;
-  for (let r = 12; r < 96; r += 9) { x.beginPath(); x.arc(120, 350, r, 0, Math.PI * 2); x.stroke(); }
-  x.strokeStyle = '#22d3ee';
-  for (let a = 0; a < 36; a++) {
-    x.beginPath(); x.moveTo(320, 350);
-    x.lineTo(320 + Math.cos((a / 36) * Math.PI * 2) * 92, 350 + Math.sin((a / 36) * Math.PI * 2) * 92);
-    x.stroke();
-  }
-  ['#fb7185', '#f97316', '#fbbf24', '#a3e635', '#22d3ee', '#c084fc'].forEach((p, i) => {
-    x.fillStyle = p; x.fillRect(438 + (i % 3) * 54, 268 + Math.floor(i / 3) * 54, 46, 46);
-  });
-
-  x.fillStyle = '#f7ece4'; x.font = '600 26px ui-sans-serif, system-ui, sans-serif';
-  x.fillText('ReaganXS', 24, 486);
-  x.font = '400 15px ui-monospace, monospace'; x.fillStyle = '#c9b3a3';
-  x.fillText('RESOLUTION · GRADIENT · CHROMA', 24, 512);
-  x.font = '400 12px ui-monospace, monospace'; x.fillStyle = '#8d7566';
-  x.fillText('the quick brown fox jumps over 0123456789', 24, 536);
-
-  const nz = x.getImageData(0, 0, S, S);
-  for (let i = 0, px = 0; i < nz.data.length; i += 4, px++) {
-    const n = chartNoise(px * 5 + 31) * 26;
-    nz.data[i] += n; nz.data[i + 1] += n; nz.data[i + 2] += n;
-  }
-  x.putImageData(nz, 0, 0);
-  x.strokeStyle = 'rgba(249,115,22,.55)'; x.lineWidth = 2;
-  x.strokeRect(1, 1, S - 2, S - 2);
-  return canvasToBlob(c, 'image/png', 1);
+  tick() { this.tone(1180, 0.03, 'square', 0.009); }
+  select() { this.tone(660, 0.07, 'triangle', 0.019); }
+  open() { this.tone(392, 0.08); setTimeout(() => this.tone(587, 0.09, 'sine', 0.017), 55); }
+  success() { [523, 659, 784, 1046].forEach((f, i) => setTimeout(() => this.tone(f, 0.22, 'triangle', 0.018), i * 72)); }
+  fail() { this.tone(196, 0.2, 'sawtooth', 0.016); setTimeout(() => this.tone(147, 0.26, 'sine', 0.016), 85); }
+  close() { this.ctx?.close().catch(() => undefined); this.ctx = null; }
 }
 
 /* ── icons ───────────────────────────────────────────────────────────────── */
 
-type IconProps = { size?: number; className?: string };
 const svg = (path: React.ReactNode) =>
-  function Icon({ size = 16, className = '' }: IconProps) {
+  function Icon({ size = 16 }: { size?: number }) {
     return (
       <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
-        strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"
-        className={className} aria-hidden="true">{path}</svg>
+        strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{path}</svg>
     );
   };
 
-const IcoBolt = svg(<path d="M13 2 4.5 13.5H11l-1 8.5 8.5-11.5H12l1-8.5Z" />);
-const IcoFolder = svg(<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />);
-const IcoDownload = svg(<><path d="M12 3v12" /><path d="m7 11 5 5 5-5" /><path d="M4 20h16" /></>);
-const IcoPlay = svg(<path d="M7 4.5 19 12 7 19.5Z" />);
-const IcoPause = svg(<path d="M8.5 4.5v15M15.5 4.5v15" />);
-const IcoReset = svg(<><path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1" /><path d="M3 4v5h5" /></>);
-const IcoDice = svg(<><rect x="3.5" y="3.5" width="17" height="17" rx="4" /><circle cx="8.5" cy="8.5" r="1.2" fill="currentColor" /><circle cx="15.5" cy="15.5" r="1.2" fill="currentColor" /><circle cx="12" cy="12" r="1.2" fill="currentColor" /></>);
-const IcoSound = svg(<><path d="M4 9.5h3.5L12 5.5v13L7.5 14.5H4Z" /><path d="M16 9a4.5 4.5 0 0 1 0 6" /><path d="M18.8 6.4a8 8 0 0 1 0 11.2" /></>);
-const IcoMute = svg(<><path d="M4 9.5h3.5L12 5.5v13L7.5 14.5H4Z" /><path d="m16.5 9.5 5 5M21.5 9.5l-5 5" /></>);
-const IcoGrid = svg(<><rect x="3.5" y="3.5" width="17" height="17" rx="2" /><path d="M9.2 3.5v17M14.8 3.5v17M3.5 9.2h17M3.5 14.8h17" /></>);
-const IcoChecker = svg(<><rect x="3.5" y="3.5" width="17" height="17" rx="2" /><path d="M3.5 12h8.5v8.5M12 3.5V12h8.5" /></>);
-const IcoSplit = svg(<><rect x="3.5" y="3.5" width="17" height="17" rx="2" /><path d="M12 3.5v17" /><path d="m8.6 10-2 2 2 2M15.4 10l2 2-2 2" /></>);
-const IcoZoomIn = svg(<><circle cx="10.5" cy="10.5" r="6.5" /><path d="M20 20l-4.6-4.6M10.5 7.8v5.4M7.8 10.5h5.4" /></>);
-const IcoZoomOut = svg(<><circle cx="10.5" cy="10.5" r="6.5" /><path d="M20 20l-4.6-4.6M7.8 10.5h5.4" /></>);
-const IcoFit = svg(<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />);
-const IcoLock = svg(<><rect x="4.5" y="10.5" width="15" height="10" rx="2.5" /><path d="M8 10.5V7.6a4 4 0 0 1 8 0v2.9" /><circle cx="12" cy="15.4" r="1.2" fill="currentColor" /></>);
-const IcoChip = svg(<><rect x="6.5" y="6.5" width="11" height="11" rx="2" /><path d="M10 3v3.5M14 3v3.5M10 17.5V21M14 17.5V21M3 10h3.5M3 14h3.5M17.5 10H21M17.5 14H21" /></>);
-const IcoTrash = svg(<><path d="M4.5 6.5h15M9.5 6.5V4.8a1.3 1.3 0 0 1 1.3-1.3h2.4a1.3 1.3 0 0 1 1.3 1.3v1.7" /><path d="M6.5 6.5 7.4 20a1.4 1.4 0 0 0 1.4 1.3h6.4a1.4 1.4 0 0 0 1.4-1.3l.9-13.5" /></>);
-const IcoCopy = svg(<><rect x="8.5" y="8.5" width="12" height="12" rx="2.2" /><path d="M15.5 5.5a2 2 0 0 0-2-2h-8a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2" /></>);
-const IcoKey = svg(<><circle cx="8" cy="12" r="4" /><path d="M12 12h9M17.5 12v3.2M20 12v2.2" /></>);
-const IcoOut = svg(<><path d="M14 4.5h4.5a1.5 1.5 0 0 1 1.5 1.5v12a1.5 1.5 0 0 1-1.5 1.5H14" /><path d="M10 8.5 6 12l4 3.5M6 12h9" /></>);
-const IcoSpark = svg(<><path d="M12 3.5 13.7 9l5.5 1.7-5.5 1.7L12 18l-1.7-5.6L4.8 10.7 10.3 9Z" /><path d="M18.5 3.5v3M20 5h-3" /></>);
-const IcoWave = svg(<path d="M2 12h3l2.2-6 3 13 3-9.5 2.3 5.5H22" />);
-const IcoClose = svg(<path d="m6 6 12 12M18 6 6 18" />);
-const IcoInstall = svg(<><rect x="4" y="3.5" width="16" height="17" rx="2.5" /><path d="M12 7.5v7M9 11.5l3 3 3-3" /></>);
-const IcoFilm = svg(<><rect x="2.5" y="4.5" width="19" height="15" rx="2" /><path d="M7 4.5v15M17 4.5v15M2.5 12h19M2.5 8.2h4.5M2.5 15.8h4.5M17 8.2h4.5M17 15.8h4.5" /></>);
-const IcoImage = svg(<><rect x="3.5" y="4.5" width="17" height="15" rx="2" /><circle cx="9" cy="9.5" r="1.6" /><path d="m4 17 5-4.5 4 3.5 3-2.5 4 3.5" /></>);
-const IcoStepBack = svg(<><path d="M18 5.5v13L8.5 12Z" /><path d="M6 5.5v13" /></>);
-const IcoStepFwd = svg(<><path d="M6 5.5v13L15.5 12Z" /><path d="M18 5.5v13" /></>);
-const IcoIn = svg(<><path d="M4 4v16" /><path d="M9 12h11M15 8l4 4-4 4" /></>);
-const IcoOutPoint = svg(<><path d="M20 4v16" /><path d="M4 12h11M11 8l4 4-4 4" /></>);
-const IcoScissors = svg(<><circle cx="6" cy="6" r="2.5" /><circle cx="6" cy="18" r="2.5" /><path d="M8.2 7.6 20 18M8.2 16.4 20 6" /></>);
-const IcoSave = svg(<><path d="M5 4.5h11L19.5 8v11a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1.5 0 0 1 4.5 19V6A1.5 1.5 0 0 1 6 4.5Z" /><path d="M8 4.5v5h7v-5M8 20.5v-6h8v6" /></>);
-const IcoClock = svg(<><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></>);
-const IcoLayers = svg(<><path d="m12 3 8.5 4.5L12 12 3.5 7.5Z" /><path d="m3.5 12 8.5 4.5L20.5 12" /><path d="m3.5 16.5 8.5 4.5 8.5-4.5" /></>);
-const IcoWorker = svg(<><rect x="3.5" y="6" width="17" height="12" rx="2" /><path d="M7 10h4M7 14h7M15 10h2" /></>);
-
-/* ── ambient ─────────────────────────────────────────────────────────────── */
-
-function AmbientField({ active }: { active: boolean }) {
-  const ref = useRef<HTMLCanvasElement | null>(null);
-  useEffect(() => {
-    const c = ref.current; if (!c) return;
-    const ctx = c.getContext('2d'); if (!ctx) return;
-    let raf = 0, t = 0;
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const dots = Array.from({ length: 48 }, () => ({
-      x: Math.random(), y: Math.random(), s: 0.25 + Math.random() * 0.9,
-      r: 0.6 + Math.random() * 1.9, h: Math.random(),
-    }));
-    const resize = () => {
-      const w = c.clientWidth || 1, h = c.clientHeight || 1;
-      c.width = Math.round(w * dpr); c.height = Math.round(h * dpr);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    };
-    resize();
-    const ro = new ResizeObserver(resize); ro.observe(c);
-    const hues = ['249,115,22', '192,132,252', '34,211,238', '232,121,249', '163,230,53'];
-    const draw = () => {
-      const w = c.clientWidth || 1, h = c.clientHeight || 1;
-      t += active ? 0.005 : 0.0014;
-      ctx.clearRect(0, 0, w, h);
-      for (let l = 0; l < 4; l++) {
-        ctx.beginPath();
-        const amp = 22 + l * 15, yb = h * (0.3 + l * 0.15);
-        for (let x = 0; x <= w; x += 7) {
-          const y = yb + Math.sin(x * 0.0055 + t * (1 + l * 0.35) + l) * amp
-            + Math.sin(x * 0.013 - t * 0.7) * (amp * 0.32);
-          if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-        }
-        ctx.strokeStyle = `rgba(${hues[l % hues.length]},${active ? 0.2 : 0.11})`;
-        ctx.lineWidth = 1.1; ctx.stroke();
-      }
-      for (const d of dots) {
-        d.x += d.s * 0.0004; if (d.x > 1.05) d.x = -0.05;
-        const px = d.x * w, py = (d.y + Math.sin(t * 0.6 + d.h * 9) * 0.014) * h;
-        const col = hues[Math.floor(d.h * hues.length) % hues.length];
-        ctx.beginPath(); ctx.arc(px, py, d.r, 0, Math.PI * 2);
-        ctx.fillStyle = `rgba(${col},${active ? 0.5 : 0.28})`; ctx.fill();
-      }
-      raf = requestAnimationFrame(draw);
-    };
-    raf = requestAnimationFrame(draw);
-    const onVis = () => { cancelAnimationFrame(raf); if (!document.hidden) raf = requestAnimationFrame(draw); };
-    document.addEventListener('visibilitychange', onVis);
-    return () => { cancelAnimationFrame(raf); ro.disconnect(); document.removeEventListener('visibilitychange', onVis); };
-  }, [active]);
-  return <canvas ref={ref} className="absolute inset-0 h-full w-full" />;
-}
+const IBolt = svg(<path d="M13 2 4.5 13.5H11l-1 8.5 8.5-11.5H12l1-8.5Z" />);
+const IFolder = svg(<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />);
+const IDown = svg(<><path d="M12 3v12" /><path d="m7 11 5 5 5-5" /><path d="M4 20h16" /></>);
+const IPlay = svg(<path d="M7 4.5 19 12 7 19.5Z" />);
+const IPause = svg(<path d="M8.5 4.5v15M15.5 4.5v15" />);
+const IReset = svg(<><path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1" /><path d="M3 4v5h5" /></>);
+const IDice = svg(<><rect x="3.5" y="3.5" width="17" height="17" rx="4" /><circle cx="8.5" cy="8.5" r="1.2" fill="currentColor" /><circle cx="15.5" cy="15.5" r="1.2" fill="currentColor" /><circle cx="12" cy="12" r="1.2" fill="currentColor" /></>);
+const ISound = svg(<><path d="M4 9.5h3.5L12 5.5v13L7.5 14.5H4Z" /><path d="M16 9a4.5 4.5 0 0 1 0 6" /><path d="M18.8 6.4a8 8 0 0 1 0 11.2" /></>);
+const IMute = svg(<><path d="M4 9.5h3.5L12 5.5v13L7.5 14.5H4Z" /><path d="m16.5 9.5 5 5M21.5 9.5l-5 5" /></>);
+const IGrid = svg(<><rect x="3.5" y="3.5" width="17" height="17" rx="2" /><path d="M9.2 3.5v17M14.8 3.5v17M3.5 9.2h17M3.5 14.8h17" /></>);
+const ICheck = svg(<><rect x="3.5" y="3.5" width="17" height="17" rx="2" /><path d="M3.5 12h8.5v8.5M12 3.5V12h8.5" /></>);
+const ISplit = svg(<><rect x="3.5" y="3.5" width="17" height="17" rx="2" /><path d="M12 3.5v17" /><path d="m8.6 10-2 2 2 2M15.4 10l2 2-2 2" /></>);
+const IZin = svg(<><circle cx="10.5" cy="10.5" r="6.5" /><path d="M20 20l-4.6-4.6M10.5 7.8v5.4M7.8 10.5h5.4" /></>);
+const IZout = svg(<><circle cx="10.5" cy="10.5" r="6.5" /><path d="M20 20l-4.6-4.6M7.8 10.5h5.4" /></>);
+const IFit = svg(<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />);
+const ILock = svg(<><rect x="4.5" y="10.5" width="15" height="10" rx="2.5" /><path d="M8 10.5V7.6a4 4 0 0 1 8 0v2.9" /><circle cx="12" cy="15.4" r="1.2" fill="currentColor" /></>);
+const IChip = svg(<><rect x="6.5" y="6.5" width="11" height="11" rx="2" /><path d="M10 3v3.5M14 3v3.5M10 17.5V21M14 17.5V21M3 10h3.5M3 14h3.5M17.5 10H21M17.5 14H21" /></>);
+const IKey = svg(<><circle cx="8" cy="12" r="4" /><path d="M12 12h9M17.5 12v3.2M20 12v2.2" /></>);
+const IOut = svg(<><path d="M14 4.5h4.5a1.5 1.5 0 0 1 1.5 1.5v12a1.5 1.5 0 0 1-1.5 1.5H14" /><path d="M10 8.5 6 12l4 3.5M6 12h9" /></>);
+const ISpark = svg(<><path d="M12 3.5 13.7 9l5.5 1.7-5.5 1.7L12 18l-1.7-5.6L4.8 10.7 10.3 9Z" /><path d="M18.5 3.5v3M20 5h-3" /></>);
+const IWave = svg(<path d="M2 12h3l2.2-6 3 13 3-9.5 2.3 5.5H22" />);
+const IClose = svg(<path d="m6 6 12 12M18 6 6 18" />);
+const IInstall = svg(<><rect x="4" y="3.5" width="16" height="17" rx="2.5" /><path d="M12 7.5v7M9 11.5l3 3 3-3" /></>);
+const IFilm = svg(<><rect x="2.5" y="4.5" width="19" height="15" rx="2" /><path d="M7 4.5v15M17 4.5v15M2.5 12h19M2.5 8.2h4.5M2.5 15.8h4.5M17 8.2h4.5M17 15.8h4.5" /></>);
+const IImage = svg(<><rect x="3.5" y="4.5" width="17" height="15" rx="2" /><circle cx="9" cy="9.5" r="1.6" /><path d="m4 17 5-4.5 4 3.5 3-2.5 4 3.5" /></>);
+const IBack = svg(<><path d="M18 5.5v13L8.5 12Z" /><path d="M6 5.5v13" /></>);
+const IFwd = svg(<><path d="M6 5.5v13L15.5 12Z" /><path d="M18 5.5v13" /></>);
+const IIn = svg(<><path d="M4 4v16" /><path d="M9 12h11M15 8l4 4-4 4" /></>);
+const IOutPt = svg(<><path d="M20 4v16" /><path d="M4 12h11M11 8l4 4-4 4" /></>);
+const ICut = svg(<><circle cx="6" cy="6" r="2.5" /><circle cx="6" cy="18" r="2.5" /><path d="M8.2 7.6 20 18M8.2 16.4 20 6" /></>);
+const IClock = svg(<><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></>);
+const ILayers = svg(<><path d="m12 3 8.5 4.5L12 12 3.5 7.5Z" /><path d="m3.5 12 8.5 4.5L20.5 12" /><path d="m3.5 16.5 8.5 4.5 8.5-4.5" /></>);
 
 /* ── atoms ───────────────────────────────────────────────────────────────── */
 
-function Chip({ children, tone = 'neutral', className = '' }: {
-  children: React.ReactNode;
-  tone?: 'neutral' | 'orange' | 'violet' | 'cyan' | 'lime' | 'red' | 'amber';
-  className?: string;
-}) {
-  const tones: Record<string, string> = {
-    neutral: 'border-white/12 bg-white/[.04] text-[#c9b3a3]',
-    orange: 'border-[#f97316]/40 bg-[#f97316]/12 text-[#fdba74]',
-    violet: 'border-[#c084fc]/40 bg-[#c084fc]/12 text-[#d8b4fe]',
-    cyan: 'border-[#22d3ee]/40 bg-[#22d3ee]/12 text-[#67e8f9]',
-    lime: 'border-[#a3e635]/40 bg-[#a3e635]/12 text-[#bef264]',
-    red: 'border-[#fb7185]/40 bg-[#fb7185]/12 text-[#fda4af]',
-    amber: 'border-[#fbbf24]/40 bg-[#fbbf24]/12 text-[#fcd34d]',
-  };
-  return <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-[3px] text-[10px] font-medium tracking-wide ${tones[tone]} ${className}`}>{children}</span>;
+const TONES: Record<string, string> = {
+  neutral: 'border-white/12 bg-white/[.04] text-[#c9b3a3]',
+  orange: 'border-[#f97316]/40 bg-[#f97316]/12 text-[#fdba74]',
+  violet: 'border-[#c084fc]/40 bg-[#c084fc]/12 text-[#d8b4fe]',
+  cyan: 'border-[#22d3ee]/40 bg-[#22d3ee]/12 text-[#67e8f9]',
+  lime: 'border-[#a3e635]/40 bg-[#a3e635]/12 text-[#bef264]',
+  red: 'border-[#fb7185]/40 bg-[#fb7185]/12 text-[#fda4af]',
+  amber: 'border-[#fbbf24]/40 bg-[#fbbf24]/12 text-[#fcd34d]',
+};
+
+function Chip({ children, tone = 'neutral' }: { children: React.ReactNode; tone?: keyof typeof TONES }) {
+  return <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-[3px] text-[10px] font-medium tracking-wide ${TONES[tone]}`}>{children}</span>;
 }
 
 function Panel({ title, icon, right, children }: {
   title: string; icon?: React.ReactNode; right?: React.ReactNode; children: React.ReactNode;
 }) {
   return (
-    <section className="rounded-2xl border border-white/[.07] bg-[#1c140f]/80 shadow-[0_1px_0_rgba(255,225,200,.05)_inset]">
+    <section className="rounded-2xl border border-white/[.07] bg-[#1c140f]/80">
       <header className="flex items-center gap-2 border-b border-white/[.06] px-3.5 py-2.5">
         <span className="text-[#f97316]">{icon}</span>
         <h2 className="text-[11px] font-semibold uppercase tracking-[.14em] text-[#c9b3a3]">{title}</h2>
@@ -763,21 +333,72 @@ function Segmented<T extends string | number>({ label, value, options, onChange,
 function Meter({ value, accent, label, muted }: { value: number; accent: string; label: string; muted?: boolean }) {
   return (
     <div className="flex items-center gap-2">
-      <span className="w-12 shrink-0 text-[9.5px] uppercase tracking-wider text-[#8d7566]">{label}</span>
+      <span className="w-14 shrink-0 text-[9.5px] uppercase tracking-wider text-[#8d7566]">{label}</span>
       <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-white/[.06]">
         <div className="h-full rounded-full transition-[width] duration-300"
           style={{ width: `${clamp(value, 0, 100)}%`, background: muted ? '#5c4b41' : accent }} />
       </div>
-      <span className="w-6 shrink-0 text-right font-mono text-[9.5px] text-[#c9b3a3]">{Math.round(value)}</span>
+      <span className="w-7 shrink-0 text-right font-mono text-[9.5px] text-[#c9b3a3]">{Math.round(value)}</span>
     </div>
   );
 }
 
+function Ambient() {
+  const ref = useRef<HTMLCanvasElement | null>(null);
+  useEffect(() => {
+    const c = ref.current; if (!c) return;
+    const ctx = c.getContext('2d'); if (!ctx) return;
+    let raf = 0, t = 0;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const dots = Array.from({ length: 46 }, () => ({
+      x: Math.random(), y: Math.random(), s: 0.25 + Math.random() * 0.9,
+      r: 0.6 + Math.random() * 1.8, h: Math.random(),
+    }));
+    const resize = () => {
+      const w = c.clientWidth || 1, h = c.clientHeight || 1;
+      c.width = Math.round(w * dpr); c.height = Math.round(h * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    };
+    resize();
+    const ro = new ResizeObserver(resize); ro.observe(c);
+    const hues = ['249,115,22', '192,132,252', '34,211,238', '232,121,249', '163,230,53'];
+    const draw = () => {
+      const w = c.clientWidth || 1, h = c.clientHeight || 1;
+      t += 0.004;
+      ctx.clearRect(0, 0, w, h);
+      for (let l = 0; l < 4; l++) {
+        ctx.beginPath();
+        const amp = 22 + l * 15, yb = h * (0.3 + l * 0.15);
+        for (let x = 0; x <= w; x += 8) {
+          const y = yb + Math.sin(x * 0.0055 + t * (1 + l * 0.35) + l) * amp
+            + Math.sin(x * 0.013 - t * 0.7) * (amp * 0.32);
+          if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.strokeStyle = `rgba(${hues[l % hues.length]},0.16)`;
+        ctx.lineWidth = 1.1; ctx.stroke();
+      }
+      for (const d of dots) {
+        d.x += d.s * 0.0004; if (d.x > 1.05) d.x = -0.05;
+        const px = d.x * w, py = (d.y + Math.sin(t * 0.6 + d.h * 9) * 0.014) * h;
+        ctx.beginPath(); ctx.arc(px, py, d.r, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(${hues[Math.floor(d.h * hues.length) % hues.length]},0.42)`;
+        ctx.fill();
+      }
+      raf = requestAnimationFrame(draw);
+    };
+    raf = requestAnimationFrame(draw);
+    const onVis = () => { cancelAnimationFrame(raf); if (!document.hidden) raf = requestAnimationFrame(draw); };
+    document.addEventListener('visibilitychange', onVis);
+    return () => { cancelAnimationFrame(raf); ro.disconnect(); document.removeEventListener('visibilitychange', onVis); };
+  }, []);
+  return <canvas ref={ref} className="absolute inset-0 h-full w-full" />;
+}
+
 /* ── lock screen ─────────────────────────────────────────────────────────── */
 
-function LockScreen({ onSession, sfx, muted, onMute, standalone, installReady, onInstall, caps }: {
+function LockScreen({ onSession, sfx, muted, onMute, installEvt, onInstall, standalone, caps }: {
   onSession: (s: Session) => void; sfx: Sfx; muted: boolean; onMute: () => void;
-  standalone: boolean; installReady: boolean; onInstall: () => void;
+  installEvt: { prompt: () => void } | null; onInstall: () => void; standalone: boolean;
   caps: { av1: string | null; vp9: string | null; webcodecs: boolean };
 }) {
   const [email, setEmail] = useState('');
@@ -802,22 +423,30 @@ function LockScreen({ onSession, sfx, muted, onMute, standalone, installReady, o
       const me = await fetch(`${API_BASE}/api/auth/me`, { headers: { Authorization: `Bearer ${token}` } });
       const md = await me.json().catch(() => ({}));
       const tier: Tier = (md?.user?.tier || data?.user?.tier || 'free') as Tier;
-      localStorage.setItem('token', token); localStorage.setItem('tier', tier);
+      localStorage.setItem('token', token);
+      localStorage.setItem('tier', tier);
       if (tier !== 'premium' && tier !== 'desktop') { setLocked(tier); sfx.fail(); return; }
       sfx.success();
-      onSession({ email: md?.user?.email || email.trim(), tier, demo: false, token });
+      onSession({ email: md?.user?.email || email.trim(), tier, demo: false });
     } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Could not reach the ReaganXS API. Check your connection.');
+      setErr(e instanceof Error ? e.message : 'Could not reach the ReaganXS API.');
       sfx.fail();
     } finally { setBusy(false); }
   };
+
+  const features = [
+    { i: <ILayers size={15} />, t: 'Fused GPU chain', d: 'Denoise · resample · grade · sharpen in 1–3 passes' },
+    { i: <IClock size={15} />, t: 'No duplicated frames', d: 'Offline render · exact 1/fps timestamps' },
+    { i: <IChip size={15} />, t: caps.webcodecs ? 'WebCodecs ready' : 'Recorder fallback', d: caps.av1 ? `AV1 · ${caps.av1}` : caps.vp9 ? 'VP9 ready' : 'No encoder in this browser' },
+    { i: <ISpark size={15} />, t: 'Two neural slots', d: 'Real-ESRGAN and Real-CUGAN reserved' },
+  ];
 
   return (
     <div className="rx-root relative flex h-full w-full flex-col overflow-hidden bg-[#120d0a] text-[#f7ece4]">
       <div className="pointer-events-none absolute inset-0" style={{
         background: 'radial-gradient(1100px 620px at 12% -8%, rgba(249,115,22,.22), transparent 62%), radial-gradient(900px 560px at 88% 12%, rgba(192,132,252,.20), transparent 60%), radial-gradient(760px 620px at 62% 108%, rgba(34,211,238,.14), transparent 62%), linear-gradient(168deg,#160f0b 0%,#120d0a 48%,#0d0908 100%)',
       }} />
-      <div className="pointer-events-none absolute inset-0 opacity-[.55]"><AmbientField active /></div>
+      <div className="pointer-events-none absolute inset-0 opacity-60"><Ambient /></div>
       <div className="rx-grain pointer-events-none absolute inset-0" />
 
       <header className="relative z-10 flex h-11 shrink-0 items-center gap-3 border-b border-white/[.07] bg-[#160f0b]/70 px-4 backdrop-blur-xl">
@@ -827,17 +456,17 @@ function LockScreen({ onSession, sfx, muted, onMute, standalone, installReady, o
           <span className="h-2.5 w-2.5 rounded-full bg-[#a3e635]/80" />
         </div>
         <span className="ml-1 text-[12px] font-semibold tracking-tight">Reagan<span className="text-[#c084fc]">XS</span> Studio</span>
-        <Chip tone="lime"><IcoWorker size={10} /> OFF-THREAD</Chip>
+        <Chip tone="lime"><ILayers size={10} /> GPU KERNELS</Chip>
         <div className="ml-auto flex items-center gap-2">
-          {installReady && !standalone ? (
+          {installEvt && !standalone ? (
             <button type="button" onClick={onInstall}
               className="flex items-center gap-1.5 rounded-lg border border-[#c084fc]/40 bg-[#c084fc]/10 px-2.5 py-1 text-[11px] text-[#d8b4fe] transition hover:bg-[#c084fc]/20">
-              <IcoInstall size={13} /> Install
+              <IInstall size={13} /> Install
             </button>
           ) : null}
           <button type="button" onClick={onMute} aria-label={muted ? 'Unmute interface sound' : 'Mute interface sound'}
             className={`rounded-lg border p-1.5 transition ${muted ? 'border-white/10 bg-white/[.03] text-[#8d7566]' : 'border-[#22d3ee]/40 bg-[#22d3ee]/10 text-[#67e8f9]'}`}>
-            {muted ? <IcoMute size={14} /> : <IcoSound size={14} />}
+            {muted ? <IMute size={14} /> : <ISound size={14} />}
           </button>
         </div>
       </header>
@@ -846,26 +475,21 @@ function LockScreen({ onSession, sfx, muted, onMute, standalone, installReady, o
         <div className="mx-auto grid min-h-full w-full max-w-6xl items-center gap-10 px-6 py-10 lg:grid-cols-[1.05fr_.95fr]">
           <div className="space-y-7">
             <div className="space-y-4">
-              <Chip tone="violet"><IcoLock size={11} /> PREMIUM GATE</Chip>
+              <Chip tone="violet"><ILock size={11} /> PREMIUM GATE</Chip>
               <h1 className="text-[40px] font-semibold leading-[1.05] tracking-tight sm:text-[52px]">
                 Two draw calls.
                 <br />
                 <span className="bg-gradient-to-r from-[#f97316] via-[#e879f9] to-[#22d3ee] bg-clip-text text-transparent">Zero pixel readback.</span>
               </h1>
               <p className="max-w-lg text-[15px] leading-relaxed text-[#c9b3a3]">
-                The whole restoration chain is fused into WebGL2 shaders inside a Worker, so
-                the interface never stalls. Three video lanes seek in parallel while the GPU
-                renders. <strong className="text-[#f7ece4]">AV1 first, VP9 fallback</strong>,
-                Opus audio, never VP8 or H.264. Nothing is uploaded.
+                The whole restoration chain is fused into WebGL2 shaders, so the interface never
+                stalls while frames render. Three video lanes seek in parallel ahead of the encoder.
+                <strong className="text-[#f7ece4]"> AV1 first, VP9 fallback</strong>, Opus audio,
+                never VP8 or H.264. Nothing is uploaded.
               </p>
             </div>
             <div className="grid gap-2.5 sm:grid-cols-2">
-              {[
-                { i: <IcoWorker size={15} />, t: 'Fused GPU chain', d: 'Denoise · resample · grade · sharpen in 1–3 passes' },
-                { i: <IcoLayers size={15} />, t: 'Parallel decode', d: `${FAST_DEFAULTS.decodeLanes} lanes seek ahead of the encoder` },
-                { i: <IcoClock size={15} />, t: 'No duplicated frames', d: 'Offline render · exact 1/fps timestamps' },
-                { i: <IcoChip size={15} />, t: caps.webcodecs ? 'WebCodecs ready' : 'Recorder fallback', d: caps.av1 ? `AV1 · ${caps.av1}` : caps.vp9 ? 'VP9 ready' : 'No encoder in this browser' },
-              ].map((f) => (
+              {features.map((f) => (
                 <div key={f.t} className="rounded-xl border border-white/[.07] bg-white/[.025] p-3.5 backdrop-blur-sm transition hover:border-[#f97316]/30 hover:bg-white/[.05]">
                   <div className="mb-1.5 flex items-center gap-2 text-[#f97316]">
                     {f.i}<span className="text-[12.5px] font-semibold text-[#f7ece4]">{f.t}</span>
@@ -887,7 +511,7 @@ function LockScreen({ onSession, sfx, muted, onMute, standalone, installReady, o
             }} />
             <div className="relative rounded-[22px] border border-white/[.1] bg-[#1a120d]/90 p-6 backdrop-blur-2xl">
               <div className="mb-5 flex items-center gap-2.5">
-                <div className="grid h-9 w-9 place-items-center rounded-xl bg-gradient-to-br from-[#f97316] to-[#e879f9] text-black"><IcoBolt size={18} /></div>
+                <div className="grid h-9 w-9 place-items-center rounded-xl bg-gradient-to-br from-[#f97316] to-[#e879f9] text-black"><IBolt size={18} /></div>
                 <div>
                   <h2 className="text-[15px] font-semibold leading-tight">Sign in to Studio</h2>
                   <p className="text-[11px] text-[#8d7566]">Premium or Desktop entitlement required</p>
@@ -896,15 +520,15 @@ function LockScreen({ onSession, sfx, muted, onMute, standalone, installReady, o
               <form onSubmit={signIn} className="space-y-3">
                 <div>
                   <label htmlFor="rx-email" className="mb-1.5 block text-[11px] font-medium text-[#c9b3a3]">Account email</label>
-                  <input id="rx-email" type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@studio.com"
-                    className="w-full rounded-xl border border-white/10 bg-[#120d0a] px-3.5 py-2.5 text-[13px] text-[#f7ece4] outline-none transition placeholder:text-[#6d5a4e] focus:border-[#f97316]/60 focus:ring-2 focus:ring-[#f97316]/20" />
+                  <input id="rx-email" type="email" autoComplete="username" value={email}
+                    onChange={(e) => setEmail(e.target.value)} placeholder="you@studio.com"
+                    className="w-full rounded-xl border border-white/10 bg-[#120d0a] px-3.5 py-2.5 text-[13px] outline-none transition placeholder:text-[#6d5a4e] focus:border-[#f97316]/60 focus:ring-2 focus:ring-[#f97316]/20" />
                 </div>
                 <div>
                   <label htmlFor="rx-pass" className="mb-1.5 block text-[11px] font-medium text-[#c9b3a3]">Password</label>
-                  <input id="rx-pass" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)}
-                    placeholder="••••••••"
-                    className="w-full rounded-xl border border-white/10 bg-[#120d0a] px-3.5 py-2.5 text-[13px] text-[#f7ece4] outline-none transition placeholder:text-[#6d5a4e] focus:border-[#c084fc]/60 focus:ring-2 focus:ring-[#c084fc]/20" />
+                  <input id="rx-pass" type="password" autoComplete="current-password" value={password}
+                    onChange={(e) => setPassword(e.target.value)} placeholder="••••••••"
+                    className="w-full rounded-xl border border-white/10 bg-[#120d0a] px-3.5 py-2.5 text-[13px] outline-none transition placeholder:text-[#6d5a4e] focus:border-[#c084fc]/60 focus:ring-2 focus:ring-[#c084fc]/20" />
                 </div>
                 {err ? <p className="rounded-xl border border-[#fb7185]/35 bg-[#fb7185]/10 px-3 py-2 text-[11.5px] leading-snug text-[#fda4af]">{err}</p> : null}
                 {locked ? (
@@ -913,7 +537,7 @@ function LockScreen({ onSession, sfx, muted, onMute, standalone, installReady, o
                       Signed in on the <strong className="uppercase">{locked}</strong> tier. Studio needs Premium or Desktop.
                     </p>
                     <a href="/settings" className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-[#f97316] to-[#e879f9] px-3 py-1.5 text-[11px] font-semibold text-black">
-                      <IcoSpark size={12} /> Upgrade plan
+                      <ISpark size={12} /> Upgrade plan
                     </a>
                   </div>
                 ) : null}
@@ -927,12 +551,13 @@ function LockScreen({ onSession, sfx, muted, onMute, standalone, installReady, o
                 <span className="text-[10px] uppercase tracking-[.18em] text-[#6d5a4e]">or</span>
                 <span className="h-px flex-1 bg-white/[.08]" />
               </div>
-              <button type="button" onClick={() => { sfx.open(); onSession({ email: 'studio@reaganxs.local', tier: 'desktop', demo: true }); }}
+              <button type="button"
+                onClick={() => { sfx.open(); onSession({ email: 'studio@reaganxs.local', tier: 'desktop', demo: true }); }}
                 className="w-full rounded-xl border border-[#22d3ee]/35 bg-[#22d3ee]/[.07] py-2.5 text-[12.5px] font-medium text-[#67e8f9] transition hover:bg-[#22d3ee]/15">
                 Explore a local demo session
               </button>
               <p className="mt-2.5 text-center text-[10.5px] leading-snug text-[#6d5a4e]">
-                Demo has the same pipeline. No account, no upload.
+                Demo has the same kernels and the same pipeline. No account, no upload.
               </p>
             </div>
           </div>
@@ -949,7 +574,7 @@ function LockScreen({ onSession, sfx, muted, onMute, standalone, installReady, o
   );
 }
 
-/* ── main ────────────────────────────────────────────────────────────────── */
+/* ── page ────────────────────────────────────────────────────────────────── */
 
 export default function DesktopStudioPage() {
   const sfxRef = useRef<Sfx>(new Sfx());
@@ -961,175 +586,109 @@ export default function DesktopStudioPage() {
   const [muted, setMuted] = useState(false);
   const [installEvt, setInstallEvt] = useState<{ prompt: () => void } | null>(null);
   const [wide, setWide] = useState(true);
-  const [pane, setPane] = useState<'stage' | 'controls' | 'library'>('stage');
+  const [pane, setPane] = useState<'stage' | 'controls' | 'engines'>('stage');
   const [helpOpen, setHelpOpen] = useState(false);
   const [toasts, setToasts] = useState<{ id: number; text: string; tone: 'ok' | 'warn' | 'info' }[]>([]);
 
-  const [params, setParams] = useState<Params>(DEFAULT_PARAMS);
+  const [params, setParams] = useState<Params>(DEFAULTS);
   const [view, setView] = useState<View>(DEFAULT_VIEW);
-  const [history, setHistory] = useState<HistoryItem[]>([]);
-  const [userPresets, setUserPresets] = useState<UserPreset[]>([]);
-  const [presetName, setPresetName] = useState('');
-  const [savingPreset, setSavingPreset] = useState(false);
-
   const [source, setSource] = useState<Source | null>(null);
+  const [job, setJob] = useState<Job>(IDLE_JOB);
+  const [caps, setCaps] = useState({ av1: null as string | null, vp9: null as string | null, webcodecs: false });
+  const [hw, setHw] = useState({ cores: 4, memory: 8, gpu: 'Detecting…' });
+  const [clock, setClock] = useState('');
   const [playing, setPlaying] = useState(false);
   const [time, setTime] = useState(0);
   const [trimIn, setTrimIn] = useState(0);
   const [trimOut, setTrimOut] = useState(0);
-  const [slotNote, setSlotNote] = useState<EngineId | null>(null);
-
-  const [pipeMode, setPipeMode] = useState<PipelineMode>('main');
-  const [pipeLanes, setPipeLanes] = useState(1);
-  const [pipeStats, setPipeStats] = useState({ passes: 0, msPerFrame: 0, shed: 0, frames: 0 });
-  const [seekMs, setSeekMs] = useState(0);
-
-  const [caps, setCaps] = useState({ av1: null as string | null, vp9: null as string | null, webcodecs: false });
-
-  const [job, setJob] = useState<Job>({
-    status: 'idle', phase: '', stage: '', progress: 0, elapsed: 0, error: null, notice: null,
-    shaderUsed: null, shaderExact: false, codecUsed: null, pathUsed: null,
-    outW: 0, outH: 0, outBytes: 0, url: null, kind: null, mime: null,
-    frames: 0, totalFrames: 0, renderFps: 0,
-  });
-
-  const [hw, setHw] = useState({ cores: 4, memory: 8, gpu: 'Detecting…', webgpu: false });
-  const [clock, setClock] = useState('');
   const [dragOver, setDragOver] = useState(false);
   const [holding, setHolding] = useState(false);
+  const [slotNote, setSlotNote] = useState<EngineId | null>(null);
 
   const beforeRef = useRef<HTMLCanvasElement | null>(null);
   const afterRef = useRef<HTMLCanvasElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const timelineRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const workCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const hiddenVideoRef = useRef<HTMLVideoElement | null>(null);
-  const pipeRef = useRef<StudioPipeline | null>(null);
-  const decodeRef = useRef<DecodePool | null>(null);
+  const workRef = useRef<HTMLCanvasElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const poolRef = useRef<DecodePool | null>(null);
 
-  const jobTimer = useRef<number | null>(null);
-  const resultUrlRef = useRef<string | null>(null);
-  const srcUrlRef = useRef<string | null>(null);
+  const timerRef = useRef<number | null>(null);
+  const resultRef = useRef<string | null>(null);
+  const srcRef = useRef<string | null>(null);
   const abortRef = useRef(false);
   const splitDrag = useRef(false);
   const panDrag = useRef<{ x: number; y: number; px: number; py: number } | null>(null);
   const scrubDrag = useRef<'play' | 'in' | 'out' | null>(null);
-
-  const audioCtxRef = useRef<AudioContext | null>(null);
-  const audioSrcRef = useRef<MediaElementAudioSourceNode | null>(null);
-  const audioGainRef = useRef<GainNode | null>(null);
-  const recorderRef = useRef<MediaRecorder | null>(null);
-  const liveRafRef = useRef<number | null>(null);
+  const recRef = useRef<MediaRecorder | null>(null);
+  const liveRaf = useRef<number | null>(null);
+  const audioCtx = useRef<AudioContext | null>(null);
+  const audioSrc = useRef<MediaElementAudioSourceNode | null>(null);
+  const audioGain = useRef<GainNode | null>(null);
 
   const paramsRef = useRef(params);
   const sourceRef = useRef<Source | null>(source);
   const trimRef = useRef({ in: 0, out: 0 });
+  paramsRef.current = params;
+  sourceRef.current = source;
+  trimRef.current = { in: trimIn, out: trimOut };
 
-  useEffect(() => { paramsRef.current = params; }, [params]);
-  useEffect(() => { sourceRef.current = source; }, [source]);
-  useEffect(() => { trimRef.current = { in: trimIn, out: trimOut }; }, [trimIn, trimOut]);
+  const chain: ChainParams = useMemo(() => ({
+    shader: params.shader, doRestore: params.doRestore, antiring: params.antiring,
+    denoise: params.denoise, deband: params.deband, contrast: params.contrast,
+    saturation: params.saturation, sharpen: params.sharpen, grain: params.grain,
+  }), [params]);
+
+  const { stats, render, noteSeek } = useStudioPipeline(chain, params.fps, !!session);
 
   const toast = useCallback((text: string, tone: 'ok' | 'warn' | 'info' = 'info') => {
     const id = Date.now() + Math.random();
     setToasts((t) => [...t.slice(-3), { id, text, tone }]);
-    window.setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 4200);
+    window.setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 4000);
   }, []);
 
   const patch = useCallback((p: Partial<Params>) => setParams((o) => ({ ...o, ...p })), []);
-  const activeEngine = useMemo(() => engineSpec(params.shader), [params.shader]);
-
-  /* ── pipeline lifecycle ── */
-  useEffect(() => {
-    if (!booted || !session) return;
-    const pipe = createStudioPipeline(chainOf(paramsRef.current), {
-      budgetFps: paramsRef.current.fps,
-      bandLanes: FAST_DEFAULTS.bandLanes,
-      onMode: (m, l) => { setPipeMode(m); setPipeLanes(l); },
-    });
-    pipeRef.current = pipe;
-    const iv = window.setInterval(() => {
-      const s = pipe.stats;
-      setPipeStats({ passes: s.passes, msPerFrame: s.msPerFrame, shed: s.shed, frames: s.frames });
-      setSeekMs(decodeRef.current?.lastSeekMs ?? 0);
-    }, 700);
-    return () => { window.clearInterval(iv); pipe.dispose(); pipeRef.current = null; };
-  }, [booted, session]);
-
-  useEffect(() => { pipeRef.current?.setParams(chainOf(params)); }, [params]);
-  useEffect(() => { pipeRef.current?.setBudget(params.fps); }, [params.fps]);
-
-  /* ── decode pool per video source ── */
-  useEffect(() => {
-    if (!source || source.kind !== 'video') {
-      decodeRef.current?.dispose(hiddenVideoRef.current);
-      decodeRef.current = null;
-      return;
-    }
-    const pool = new DecodePool(source.url, paramsRef.current.decodeLanes, hiddenVideoRef.current);
-    decodeRef.current = pool;
-    void pool.warm();
-    return () => { pool.dispose(hiddenVideoRef.current); decodeRef.current = null; };
-  }, [source]);
-
-  const previewDims = useCallback((src: Source) => {
-    const t = targetDims(src, paramsRef.current);
-    const s = Math.min(1, 1240 / Math.max(t.w, t.h));
-    return { w: Math.max(2, Math.round(t.w * s)), h: Math.max(2, Math.round(t.h * s)) };
-  }, []);
+  const active = engineSpec(params.shader);
 
   /* boot */
   useEffect(() => {
-    const st = readJSON(PARAMS_KEY, DEFAULT_PARAMS);
-    setParams({
-      ...st,
-      shader: isShaderId(st.shader) ? st.shader : DEFAULT_SHADER,
-      codec: st.codec === 'vp9' ? 'vp9' : 'av1',
-      exportMode: st.exportMode === 'live' ? 'live' : 'offline',
-      qualityMode: (['speed', 'balanced', 'performance'] as QualityMode[]).includes(st.qualityMode) ? st.qualityMode : 'balanced',
-      antiring: typeof st.antiring === 'number' ? clamp(st.antiring, 0, 100) : 70,
-      decodeLanes: typeof st.decodeLanes === 'number' ? clamp(Math.round(st.decodeLanes), 1, 4) : FAST_DEFAULTS.decodeLanes,
-    });
+    const st = readJSON(PARAMS_KEY, DEFAULTS);
+    setParams({ ...st, shader: isShaderId(st.shader) ? st.shader : DEFAULTS.shader });
     setView(readJSON(VIEW_KEY, DEFAULT_VIEW));
-    try { const r = localStorage.getItem(HISTORY_KEY); if (r) setHistory(JSON.parse(r)); } catch { /* ignore */ }
-    try { const r = localStorage.getItem(PRESET_KEY); if (r) setUserPresets(JSON.parse(r)); } catch { /* ignore */ }
 
     const mq = window.matchMedia('(display-mode: standalone)');
     setStandalone(mq.matches || (navigator as unknown as { standalone?: boolean }).standalone === true);
     const onMq = (e: MediaQueryListEvent) => setStandalone(e.matches);
     mq.addEventListener?.('change', onMq);
-
     const wq = window.matchMedia('(min-width: 1180px)');
     setWide(wq.matches);
     const onW = (e: MediaQueryListEvent) => setWide(e.matches);
     wq.addEventListener?.('change', onW);
-
     const onBip = (e: Event) => { e.preventDefault(); setInstallEvt(e as unknown as { prompt: () => void }); };
     window.addEventListener('beforeinstallprompt', onBip);
 
-    const rc = recorderCaps();
-    setCaps({ ...rc, webcodecs: 'VideoEncoder' in window && 'VideoFrame' in window });
+    setCaps({ ...recorderCaps(), webcodecs: 'VideoEncoder' in window && 'VideoFrame' in window });
 
     let gpu = 'Software rasteriser';
     try {
       const c = document.createElement('canvas');
-      const g2 = c.getContext('webgl2') || c.getContext('webgl');
-      const glc = g2 as WebGLRenderingContext | null;
-      if (glc) {
-        const dbg = glc.getExtension('WEBGL_debug_renderer_info');
-        const r = dbg ? glc.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : glc.getParameter(glc.RENDERER);
+      const g = (c.getContext('webgl2') || c.getContext('webgl')) as WebGLRenderingContext | null;
+      if (g) {
+        const dbg = g.getExtension('WEBGL_debug_renderer_info');
+        const r = dbg ? g.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : g.getParameter(g.RENDERER);
         if (typeof r === 'string' && r.trim()) gpu = r.replace(/ANGLE \(|\)$/g, '').slice(0, 46);
-        glc.getExtension('WEBGL_lose_context')?.loseContext();
+        g.getExtension('WEBGL_lose_context')?.loseContext();
       }
     } catch { /* fallback */ }
     setHw({
       cores: navigator.hardwareConcurrency || 4,
       memory: (navigator as unknown as { deviceMemory?: number }).deviceMemory || 8,
-      gpu, webgpu: 'gpu' in navigator,
+      gpu,
     });
 
     const saved = readJSON<Session | null>(SESSION_KEY, null);
-    if (saved?.email) { setSession(saved); setBooted(true); }
+    if (saved && saved.email) { setSession(saved); setBooted(true); }
     else {
       const token = localStorage.getItem('token');
       if (!token) setBooted(true);
@@ -1139,7 +698,7 @@ export default function DesktopStudioPage() {
           .then((d) => {
             const tier = (d?.user?.tier || localStorage.getItem('tier') || 'free') as Tier;
             if (tier === 'premium' || tier === 'desktop') {
-              const s: Session = { email: d?.user?.email || 'account', tier, demo: false, token };
+              const s: Session = { email: d?.user?.email || 'account', tier, demo: false };
               setSession(s); writeJSON(SESSION_KEY, s);
             }
           })
@@ -1151,22 +710,21 @@ export default function DesktopStudioPage() {
     const tick = () => setClock(new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
     tick();
     const iv = window.setInterval(tick, 1000);
-
     const v = document.createElement('video');
     v.playsInline = true; v.preload = 'auto';
-    hiddenVideoRef.current = v;
+    videoRef.current = v;
 
     return () => {
       window.clearInterval(iv);
       window.removeEventListener('beforeinstallprompt', onBip);
       mq.removeEventListener?.('change', onMq);
       wq.removeEventListener?.('change', onW);
-      if (jobTimer.current) window.clearInterval(jobTimer.current);
-      if (liveRafRef.current) cancelAnimationFrame(liveRafRef.current);
-      if (resultUrlRef.current) URL.revokeObjectURL(resultUrlRef.current);
-      if (srcUrlRef.current) URL.revokeObjectURL(srcUrlRef.current);
-      try { recorderRef.current?.stop(); } catch { /* ignore */ }
-      audioCtxRef.current?.close().catch(() => undefined);
+      if (timerRef.current) window.clearInterval(timerRef.current);
+      if (liveRaf.current) cancelAnimationFrame(liveRaf.current);
+      if (resultRef.current) URL.revokeObjectURL(resultRef.current);
+      if (srcRef.current) URL.revokeObjectURL(srcRef.current);
+      try { recRef.current?.stop(); } catch { /* ignore */ }
+      audioCtx.current?.close().catch(() => undefined);
       v.pause(); v.removeAttribute('src'); v.load();
       sfx.close();
     };
@@ -1177,23 +735,21 @@ export default function DesktopStudioPage() {
   useEffect(() => { if (session) writeJSON(SESSION_KEY, session); }, [session]);
   useEffect(() => { writeJSON(PARAMS_KEY, params); }, [params]);
   useEffect(() => { writeJSON(VIEW_KEY, view); }, [view]);
-  useEffect(() => { writeJSON(HISTORY_KEY, history.slice(0, 12)); }, [history]);
-  useEffect(() => { writeJSON(PRESET_KEY, userPresets); }, [userPresets]);
 
-  const ensureAudioGraph = useCallback(() => {
-    const v = hiddenVideoRef.current; if (!v) return null;
+  const ensureAudio = useCallback(() => {
+    const v = videoRef.current; if (!v) return null;
     try {
-      if (!audioCtxRef.current) {
+      if (!audioCtx.current) {
         const C = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
         if (!C) return null;
-        audioCtxRef.current = new C();
+        audioCtx.current = new C();
       }
-      const ctx = audioCtxRef.current;
-      if (!audioSrcRef.current) {
-        audioSrcRef.current = ctx.createMediaElementSource(v);
-        audioGainRef.current = ctx.createGain();
-        audioSrcRef.current.connect(audioGainRef.current);
-        audioGainRef.current.connect(ctx.destination);
+      const ctx = audioCtx.current;
+      if (!audioSrc.current) {
+        audioSrc.current = ctx.createMediaElementSource(v);
+        audioGain.current = ctx.createGain();
+        audioSrc.current.connect(audioGain.current);
+        audioGain.current.connect(ctx.destination);
       }
       if (ctx.state === 'suspended') void ctx.resume();
       return ctx;
@@ -1201,13 +757,15 @@ export default function DesktopStudioPage() {
   }, []);
 
   useEffect(() => {
-    if (audioGainRef.current) audioGainRef.current.gain.value = params.monitor ? 1 : 0;
+    if (audioGain.current) audioGain.current.gain.value = params.monitor ? 1 : 0;
   }, [params.monitor, source]);
 
-  const teardownSource = useCallback(() => {
+  const teardown = useCallback(() => {
     sourceRef.current?.bitmap?.close();
-    if (srcUrlRef.current) { URL.revokeObjectURL(srcUrlRef.current); srcUrlRef.current = null; }
-    const v = hiddenVideoRef.current;
+    poolRef.current?.dispose(videoRef.current);
+    poolRef.current = null;
+    if (srcRef.current) { URL.revokeObjectURL(srcRef.current); srcRef.current = null; }
+    const v = videoRef.current;
     if (v) { v.pause(); v.removeAttribute('src'); v.load(); }
     setPlaying(false);
   }, []);
@@ -1217,21 +775,15 @@ export default function DesktopStudioPage() {
     const isImage = f.type.startsWith('image/') || /\.(png|jpe?g|webp|avif|gif|bmp|tiff?)$/.test(n);
     const isVideo = !isImage && (f.type.startsWith('video/') || /\.(mp4|webm|mov|mkv|m4v|avi|ts)$/.test(n));
     if (!isImage && !isVideo) { toast('Unsupported file. Drop a video or an image.', 'warn'); sfx.fail(); return; }
-    if (f.size > LARGE_ADVISORY_BYTES) toast('Very large file — processing stays local but may take a while.', 'info');
 
     abortRef.current = true;
-    try { recorderRef.current?.stop(); } catch { /* ignore */ }
-    teardownSource();
-    if (resultUrlRef.current) { URL.revokeObjectURL(resultUrlRef.current); resultUrlRef.current = null; }
-    setJob({
-      status: 'idle', phase: '', stage: '', progress: 0, elapsed: 0, error: null, notice: null,
-      shaderUsed: null, shaderExact: false, codecUsed: null, pathUsed: null,
-      outW: 0, outH: 0, outBytes: 0, url: null, kind: null, mime: null,
-      frames: 0, totalFrames: 0, renderFps: 0,
-    });
+    try { recRef.current?.stop(); } catch { /* ignore */ }
+    teardown();
+    if (resultRef.current) { URL.revokeObjectURL(resultRef.current); resultRef.current = null; }
+    setJob(IDLE_JOB);
 
     const url = URL.createObjectURL(f);
-    srcUrlRef.current = url;
+    srcRef.current = url;
 
     if (isImage) {
       try {
@@ -1258,78 +810,73 @@ export default function DesktopStudioPage() {
       return;
     }
 
-    const v = hiddenVideoRef.current; if (!v) return;
+    const v = videoRef.current; if (!v) return;
     const ok = await new Promise<boolean>((resolve) => {
       const done = (good: boolean) => {
         v.onloadedmetadata = null; v.onerror = null;
-        window.clearTimeout(timer); resolve(good);
+        window.clearTimeout(t); resolve(good);
       };
-      const timer = window.setTimeout(() => done(false), 25000);
+      const t = window.setTimeout(() => done(false), 25000);
       v.onloadedmetadata = () => done(true);
       v.onerror = () => done(false);
       v.src = url; v.load();
     });
     if (!ok || !v.videoWidth) {
       toast('This browser cannot decode that clip. HEVC is unsupported in Chromium — try H.264 MP4 or WebM.', 'warn');
-      sfx.fail(); URL.revokeObjectURL(url); srcUrlRef.current = null; return;
+      sfx.fail(); URL.revokeObjectURL(url); srcRef.current = null; return;
     }
     const duration = isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
     setSource({ kind: 'video', file: f, url, width: v.videoWidth, height: v.videoHeight, duration, bitmap: null });
     setTime(0); setTrimIn(0); setTrimOut(duration);
-    setView((vw) => ({ ...vw, zoom: 1, panX: 0, panY: 0, split: 50 }));
+    setView((vv) => ({ ...vv, zoom: 1, panX: 0, panY: 0, split: 50 }));
     try { v.currentTime = 0; } catch { /* ignore */ }
-    ensureAudioGraph();
+    ensureAudio();
+    const pool = new DecodePool(url, paramsRef.current.decodeLanes, v);
+    poolRef.current = pool;
+    void pool.warm();
     sfx.open();
     toast(`Loaded ${f.name} · ${v.videoWidth}×${v.videoHeight} · ${formatTime(duration)}`, 'ok');
     if (!wide) setPane('stage');
-  }, [sfx, toast, wide, teardownSource, ensureAudioGraph]);
+  }, [sfx, toast, wide, teardown, ensureAudio]);
 
   const loadChart = useCallback(async () => {
     const blob = await makeTestChart();
     await loadFile(new File([blob], 'reaganxs-test-chart.png', { type: 'image/png' }));
   }, [loadFile]);
 
-  /* ── preview: async loop through the shared pipeline ── */
+  const previewDims = useCallback((src: Source) => {
+    const t = targetDims(src, paramsRef.current);
+    const s = Math.min(1, 1240 / Math.max(t.w, t.h));
+    return { w: Math.max(2, Math.round(t.w * s)), h: Math.max(2, Math.round(t.h * s)) };
+  }, []);
+
+  /* preview loop */
   useEffect(() => {
     if (!source || !session) return;
     let stop = false;
     let lastT = -1, lastSig = '';
-
-    const sig = () => {
-      const p = paramsRef.current;
-      return [p.shader, p.doRestore, p.antiring, p.denoise, p.deband, p.contrast,
-        p.saturation, p.sharpen, p.grain, p.scale, p.resolution, p.maxSide].join('|');
-    };
+    const sig = () => JSON.stringify(chain) + `|${params.scale}|${params.resolution}|${params.maxSide}`;
 
     const loop = async () => {
       while (!stop) {
-        const pipe = pipeRef.current;
-        const v = hiddenVideoRef.current;
-        if (!pipe) { await new Promise((r) => setTimeout(r, 60)); continue; }
-
+        const v = videoRef.current;
         const isVid = source.kind === 'video';
         if (isVid && (!v || v.readyState < 2)) { await new Promise((r) => setTimeout(r, 60)); continue; }
-
         const t = isVid ? v!.currentTime : 0;
         const s = sig();
-        if (!isVid && s === lastSig) { await new Promise((r) => setTimeout(r, 90)); continue; }
-        if (isVid && Math.abs(t - lastT) < 0.001 && s === lastSig) {
+        if (Math.abs(t - lastT) < 0.001 && s === lastSig) {
           await new Promise((r) => requestAnimationFrame(() => r(null)));
           continue;
         }
         lastT = t; lastSig = s;
-
         const { w, h } = previewDims(source);
-        let raw: ImageBitmap | null = null;
         try {
-          raw = isVid ? await createImageBitmap(v!) : await createImageBitmap(source.bitmap!);
-          if (stop) { raw.close(); break; }
-          const out = await pipe.process(raw, w, h, Math.floor(t * 60));
-          raw = null;
-          if (stop) { out.close(); break; }
-
+          const raw = isVid ? await createImageBitmap(v!) : source.bitmap!;
+          const out = render(raw, isVid ? source.width : raw.width, isVid ? source.height : raw.height, w, h, Math.floor(t * 60));
+          if (isVid) raw.close();
+          if (stop) break;
           const b = beforeRef.current, a = afterRef.current;
-          if (b && a) {
+          if (out && b && a) {
             if (b.width !== w) { b.width = w; b.height = h; }
             if (a.width !== w) { a.width = w; a.height = h; }
             const bc = b.getContext('2d'), ac = a.getContext('2d');
@@ -1339,30 +886,24 @@ export default function DesktopStudioPage() {
               bc.clearRect(0, 0, w, h);
               bc.drawImage(isVid ? v! : source.bitmap!, 0, 0, w, h);
               ac.clearRect(0, 0, w, h);
-              ac.drawImage(out, 0, 0, w, h);
+              ac.drawImage(out.canvas, 0, 0, w, h);
             }
           }
-          out.close();
-        } catch {
-          if (raw) { try { raw.close(); } catch { /* ignore */ } }
-          await new Promise((r) => setTimeout(r, 120));
-        }
-
+        } catch { await new Promise((r) => setTimeout(r, 120)); }
         if (isVid && v && !v.paused && !v.ended) {
           setTime(v.currentTime);
-          const outPt = trimRef.current.out;
-          if (outPt > 0 && v.currentTime >= outPt) { v.pause(); setPlaying(false); }
+          const o = trimRef.current.out;
+          if (o > 0 && v.currentTime >= o) { v.pause(); setPlaying(false); }
         }
         await new Promise((r) => requestAnimationFrame(() => r(null)));
       }
     };
     void loop();
     return () => { stop = true; };
-  }, [source, session, params, previewDims]);
+  }, [source, session, chain, params.scale, params.resolution, params.maxSide, previewDims, render]);
 
-  /* transport */
   const seekTo = useCallback((t: number) => {
-    const src = sourceRef.current, v = hiddenVideoRef.current;
+    const src = sourceRef.current, v = videoRef.current;
     if (!src || src.kind !== 'video' || !v) return;
     const c = clamp(t, 0, src.duration || 0);
     try { v.currentTime = c; } catch { /* ignore */ }
@@ -1370,54 +911,50 @@ export default function DesktopStudioPage() {
   }, []);
 
   const togglePlay = useCallback(() => {
-    const src = sourceRef.current, v = hiddenVideoRef.current;
+    const src = sourceRef.current, v = videoRef.current;
     if (!src || src.kind !== 'video' || !v) return;
     if (v.paused) {
       if (trimRef.current.out > 0 && v.currentTime >= trimRef.current.out - 0.05) {
         try { v.currentTime = trimRef.current.in; } catch { /* ignore */ }
       }
       v.playbackRate = paramsRef.current.speed;
-      ensureAudioGraph();
+      ensureAudio();
       void v.play().then(() => { setPlaying(true); sfx.tick(); }).catch(() => {
         toast('Playback blocked — click the stage once, then press play.', 'warn');
       });
     } else { v.pause(); setPlaying(false); sfx.tick(); }
-  }, [ensureAudioGraph, sfx, toast]);
+  }, [ensureAudio, sfx, toast]);
 
   const stepFrame = useCallback((dir: 1 | -1) => {
-    const src = sourceRef.current, v = hiddenVideoRef.current;
+    const src = sourceRef.current, v = videoRef.current;
     if (!src || src.kind !== 'video' || !v) return;
     v.pause(); setPlaying(false);
     seekTo(v.currentTime + dir / (paramsRef.current.fps || 30));
     sfx.tick();
   }, [seekTo, sfx]);
 
-  useEffect(() => { const v = hiddenVideoRef.current; if (v) v.playbackRate = params.speed; }, [params.speed]);
+  useEffect(() => { const v = videoRef.current; if (v) v.playbackRate = params.speed; }, [params.speed]);
 
   const seekExact = useCallback((v: HTMLVideoElement, t: number) => new Promise<void>((resolve) => {
     let done = false;
-    const finish = () => { if (done) return; done = true; v.removeEventListener('seeked', finish); resolve(); };
-    v.addEventListener('seeked', finish);
-    try { v.currentTime = t; } catch { finish(); return; }
-    window.setTimeout(finish, 1500);
+    const fin = () => { if (done) return; done = true; v.removeEventListener('seeked', fin); resolve(); };
+    v.addEventListener('seeked', fin);
+    try { v.currentTime = t; } catch { fin(); return; }
+    window.setTimeout(fin, 1500);
   }), []);
 
-  /* ── OFFLINE: decode pool primes ahead, pipeline renders, encoder stamps ── */
+  /* offline export */
   const runOffline = useCallback(async (
-    src: Source, v: HTMLVideoElement, p: Params,
-    inPt: number, outPt: number, w: number, h: number, bps: number,
-    wc: { codec: string; codecKind: VideoCodec }, started: number
-  ): Promise<{ blob: Blob; frames: number; codec: VideoCodec; notice: string | null; shader: string | null; exact: boolean } | null> => {
-    const pipe = pipeRef.current;
-    if (!pipe) return null;
-
+    src: Source, v: HTMLVideoElement, p: Params, inPt: number, outPt: number,
+    w: number, h: number, bps: number, wc: { codec: string; codecKind: VideoCodec }, started: number
+  ) => {
     const span = outPt - inPt;
     const outDur = span / p.speed;
     const total = Math.max(1, Math.round(outDur * p.fps));
     const frameUs = Math.round(1e6 / p.fps);
 
-    const canvas = workCanvasRef.current ?? document.createElement('canvas');
-    workCanvasRef.current = canvas;
+    const canvas = workRef.current ?? document.createElement('canvas');
+    workRef.current = canvas;
     canvas.width = w; canvas.height = h;
     const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) return null;
@@ -1429,36 +966,33 @@ export default function DesktopStudioPage() {
         addEventListener: (t: string, cb: () => void, o?: unknown) => void;
       };
     }).VideoEncoder;
-    const VF = (window as unknown as { VideoFrame: new (s: CanvasImageSource, i: unknown) => { close: () => void } }).VideoFrame;
+    const VF = (window as unknown as {
+      VideoFrame: new (s: CanvasImageSource, i: unknown) => { close: () => void };
+    }).VideoFrame;
 
     type Chunk = { data: Uint8Array; us: number; key: boolean; track: number };
     const chunks: Chunk[] = [];
-    let videoPrivate: Uint8Array | null = null;
-    let encError: string | null = null;
+    let priv: Uint8Array | null = null;
+    let encErr: string | null = null;
 
-    const encoder = new VE({
-      output: (chunk: { byteLength: number; timestamp: number; type: string; copyTo: (b: Uint8Array) => void }, meta?: { decoderConfig?: { description?: unknown } }) => {
-        const buf = new Uint8Array(chunk.byteLength);
-        chunk.copyTo(buf);
-        chunks.push({ data: buf, us: chunk.timestamp, key: chunk.type === 'key', track: 1 });
-        if (!videoPrivate) videoPrivate = descBytes(meta?.decoderConfig?.description);
+    const enc = new VE({
+      output: (c: { byteLength: number; timestamp: number; type: string; copyTo: (b: Uint8Array) => void }, meta?: { decoderConfig?: { description?: unknown } }) => {
+        const buf = new Uint8Array(c.byteLength);
+        c.copyTo(buf);
+        chunks.push({ data: buf, us: c.timestamp, key: c.type === 'key', track: 1 });
+        if (!priv) priv = descBytes(meta?.decoderConfig?.description);
       },
-      error: (e: unknown) => { encError = e instanceof Error ? e.message : 'VideoEncoder error'; },
+      error: (e: unknown) => { encErr = e instanceof Error ? e.message : 'VideoEncoder error'; },
     });
-    encoder.configure({
+    enc.configure({
       codec: wc.codec, width: w, height: h, bitrate: bps, framerate: p.fps,
       latencyMode: 'quality', hardwareAcceleration: 'no-preference',
     });
 
-    setJob((j) => ({
-      ...j, phase: 'render', totalFrames: total, codecUsed: wc.codecKind, pathUsed: 'offline',
-      shaderUsed: p.doRestore ? engineSpec(p.shader).name : null,
-      shaderExact: pipe.mode === 'gpu',
-    }));
+    setJob((j) => ({ ...j, total, codec: wc.codecKind, path: 'offline', stage: 'render' }));
 
-    /* audio, fully offline */
-    let audioHead: Uint8Array | null = null;
-    const audioDelayNs = Math.round((312 / 48000) * 1e9);
+    /* audio */
+    let head: Uint8Array | null = null;
     let audioNote: string | null = null;
     const AE = (window as unknown as {
       AudioEncoder?: new (init: unknown) => {
@@ -1468,7 +1002,7 @@ export default function DesktopStudioPage() {
     }).AudioEncoder;
     const AD = (window as unknown as { AudioData?: new (init: unknown) => { close: () => void } }).AudioData;
 
-    if (p.audio && AE && AD && src.file.size <= audioDecodeBudget()) {
+    if (p.audio && AE && AD && src.file.size <= audioBudget()) {
       try {
         setJob((j) => ({ ...j, stage: 'audio', progress: 3 }));
         const raw = await src.file.arrayBuffer();
@@ -1476,47 +1010,45 @@ export default function DesktopStudioPage() {
         const probe = new AC();
         const decoded = await probe.decodeAudioData(raw.slice(0));
         await probe.close();
-        const startS = clamp(inPt, 0, decoded.duration);
-        const endS = clamp(outPt, startS + 0.05, decoded.duration);
-        const outLen = Math.max(1, Math.ceil(((endS - startS) / p.speed) * 48000));
-        const off = new OfflineAudioContext(2, outLen, 48000);
+        const a0 = clamp(inPt, 0, decoded.duration);
+        const a1 = clamp(outPt, a0 + 0.05, decoded.duration);
+        const len = Math.max(1, Math.ceil(((a1 - a0) / p.speed) * 48000));
+        const off = new OfflineAudioContext(2, len, 48000);
         const bs = off.createBufferSource();
         bs.buffer = decoded; bs.playbackRate.value = p.speed;
         bs.connect(off.destination);
-        bs.start(0, startS, endS - startS);
+        bs.start(0, a0, a1 - a0);
         const rendered = await off.startRendering();
 
-        const aenc = new AE({
-          output: (chunk: { byteLength: number; timestamp: number; copyTo: (b: Uint8Array) => void }, meta?: { decoderConfig?: { description?: unknown } }) => {
-            const buf = new Uint8Array(chunk.byteLength);
-            chunk.copyTo(buf);
-            chunks.push({ data: buf, us: chunk.timestamp, key: true, track: 2 });
-            if (!audioHead) audioHead = descBytes(meta?.decoderConfig?.description);
+        const ae = new AE({
+          output: (c: { byteLength: number; timestamp: number; copyTo: (b: Uint8Array) => void }, meta?: { decoderConfig?: { description?: unknown } }) => {
+            const buf = new Uint8Array(c.byteLength);
+            c.copyTo(buf);
+            chunks.push({ data: buf, us: c.timestamp, key: true, track: 2 });
+            if (!head) head = descBytes(meta?.decoderConfig?.description);
           },
           error: () => { audioNote = 'Audio encode failed — exported video only.'; },
         });
-        aenc.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 2, bitrate: 96_000 });
-
+        ae.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 2, bitrate: 96_000 });
         const L = rendered.getChannelData(0);
         const R = rendered.numberOfChannels > 1 ? rendered.getChannelData(1) : L;
-        const block = 960;
-        for (let o = 0; o < rendered.length; o += block) {
+        for (let o = 0; o < rendered.length; o += 960) {
           if (abortRef.current) break;
-          const nFrames = Math.min(block, rendered.length - o);
-          const planar = new Float32Array(nFrames * 2);
-          planar.set(L.subarray(o, o + nFrames), 0);
-          planar.set(R.subarray(o, o + nFrames), nFrames);
+          const nf = Math.min(960, rendered.length - o);
+          const planar = new Float32Array(nf * 2);
+          planar.set(L.subarray(o, o + nf), 0);
+          planar.set(R.subarray(o, o + nf), nf);
           const ad = new AD({
-            format: 'f32-planar', sampleRate: 48000, numberOfFrames: nFrames,
+            format: 'f32-planar', sampleRate: 48000, numberOfFrames: nf,
             numberOfChannels: 2, timestamp: Math.round((o / 48000) * 1e6), data: planar,
           });
-          aenc.encode(ad); ad.close();
+          ae.encode(ad); ad.close();
         }
-        await aenc.flush(); aenc.close();
-        if (!audioHead) audioHead = opusHead(2, 312, 48000);
+        await ae.flush(); ae.close();
+        if (!head) head = opusHead(2, 312, 48000);
       } catch {
         audioNote = 'Source audio could not be decoded offline — exported video only.';
-        audioHead = null;
+        head = null;
       }
     } else if (p.audio) {
       audioNote = !AE || !AD
@@ -1525,68 +1057,57 @@ export default function DesktopStudioPage() {
     }
 
     const keyEvery = Math.max(1, Math.round(p.fps * 2));
+    const pool = poolRef.current;
     let made = 0;
-    let pending: { out: Promise<ImageBitmap>; index: number } | null = null;
-    const pool = decodeRef.current;
 
-    const encodeOne = async (item: { out: Promise<ImageBitmap>; index: number }) => {
-      const bmp = await item.out;
-      if (abortRef.current || encError) { bmp.close(); return; }
-      ctx.clearRect(0, 0, w, h);
-      ctx.drawImage(bmp, 0, 0, w, h);
-      bmp.close();
-      const frame = new VF(canvas, { timestamp: item.index * frameUs, duration: frameUs });
-      encoder.encode(frame, { keyFrame: item.index % keyEvery === 0 });
+    for (let i = 0; i < total; i++) {
+      if (abortRef.current || encErr) break;
+      const t = clamp(inPt + (i / p.fps) * p.speed, inPt, Math.max(inPt, outPt - 0.001));
+      const lane = pool ? await pool.grab(t) : v;
+      if (pool) noteSeek(pool.lastSeekMs); else await seekExact(v, t);
+      const nt = clamp(inPt + ((i + 1) / p.fps) * p.speed, inPt, Math.max(inPt, outPt - 0.001));
+      pool?.prime(nt);
+
+      const out = render(lane, src.width, src.height, w, h, i);
+      if (out) {
+        ctx.clearRect(0, 0, w, h);
+        ctx.drawImage(out.canvas, 0, 0, w, h);
+      }
+      const frame = new VF(canvas, { timestamp: i * frameUs, duration: frameUs });
+      enc.encode(frame, { keyFrame: i % keyEvery === 0 });
       frame.close();
       made++;
-      if (encoder.encodeQueueSize > 6) {
+
+      if (enc.encodeQueueSize > 6) {
         await new Promise<void>((r) => {
           let settled = false;
           const done = () => { if (!settled) { settled = true; r(); } };
-          try { encoder.addEventListener('dequeue', done, { once: true }); } catch { /* ignore */ }
+          try { enc.addEventListener('dequeue', done, { once: true }); } catch { /* ignore */ }
           window.setTimeout(done, 60);
         });
       }
-      if (made % 4 === 0 || item.index === total - 1) {
+      if (i % 4 === 0 || i === total - 1) {
         setJob((j) => ({
-          ...j, stage: 'shader', frames: made,
-          progress: Math.round(6 + (made / total) * 76),
+          ...j, frames: made, progress: Math.round(6 + (made / total) * 76),
           renderFps: made / Math.max(0.001, (performance.now() - started) / 1000),
         }));
         await new Promise<void>((r) => window.setTimeout(r, 0));
       }
-    };
-
-    for (let i = 0; i < total; i++) {
-      if (abortRef.current || encError) break;
-      const srcT = clamp(inPt + (i / p.fps) * p.speed, inPt, Math.max(inPt, outPt - 0.001));
-      const lane = pool ? await pool.grab(srcT) : v;
-      if (!pool) await seekExact(v, srcT);
-      // Next lane starts seeking now, while this frame renders and encodes.
-      const nextT = clamp(inPt + ((i + 1) / p.fps) * p.speed, inPt, Math.max(inPt, outPt - 0.001));
-      pool?.prime(nextT);
-
-      const raw = await createImageBitmap(lane);
-      const out = pipe.process(raw, w, h, i);
-      if (pending) await encodeOne(pending);
-      pending = { out, index: i };
     }
-    if (pending) await encodeOne(pending);
 
-    if (encError) { try { encoder.close(); } catch { /* ignore */ } throw new Error(encError); }
-    if (abortRef.current) { try { encoder.close(); } catch { /* ignore */ } throw new Error('cancelled'); }
+    if (encErr) { try { enc.close(); } catch { /* ignore */ } throw new Error(encErr); }
+    if (abortRef.current) { try { enc.close(); } catch { /* ignore */ } throw new Error('cancelled'); }
 
     setJob((j) => ({ ...j, stage: 'encode', progress: 86 }));
-    await encoder.flush();
-    encoder.close();
+    await enc.flush(); enc.close();
     if (!chunks.some((c) => c.track === 1)) return null;
 
     setJob((j) => ({ ...j, stage: 'mux', progress: 92 }));
     chunks.sort((a, b) => a.us - b.us || a.track - b.track);
     const mux = new WebMMuxer({
       videoCodecId: wc.codecKind === 'av1' ? 'V_AV1' : 'V_VP9',
-      videoPrivate, width: w, height: h, fps: p.fps, durationMs: outDur * 1000,
-      audio: audioHead ? { head: audioHead, codecDelayNs: audioDelayNs } : null,
+      videoPrivate: priv, width: w, height: h, fps: p.fps, durationMs: outDur * 1000,
+      audio: head ? { head, codecDelayNs: Math.round((312 / 48000) * 1e9) } : null,
     });
     for (const c of chunks) mux.add(c.track, c.data, c.us, c.key);
     const blob = mux.finish();
@@ -1594,66 +1115,52 @@ export default function DesktopStudioPage() {
     setJob((j) => ({ ...j, stage: 'verify', progress: 96 }));
     if (!(await validateWebM(blob, w, outDur))) return null;
 
-    const stats = pipe.stats;
     const notes: string[] = [];
     if (p.codec === 'av1' && wc.codecKind === 'vp9') notes.push('AV1 encoder unavailable — used VP9. VP8 and H.264 are never used.');
     if (audioNote) notes.push(audioNote);
-    if (p.doRestore) {
-      notes.push(stats.mode === 'gpu'
-        ? `${engineSpec(p.shader).name} ran on the GPU in ${stats.passes} fused passes — no pixel readback.`
-        : `WebGL2 unavailable — ${stats.mode === 'bands' ? `${stats.lanes}-band parallel` : 'single-thread'} CPU chain used.`);
-    }
-    if (stats.shed > 0) notes.push(`Governor shed ${stats.shed} optional pass${stats.shed > 1 ? 'es' : ''} to hold the frame budget. Resolution untouched.`);
     notes.push(`Frame-exact: ${made} frames at ${p.fps} fps, rendered at ${(made / Math.max(0.001, (performance.now() - started) / 1000)).toFixed(1)} fps. Playback timing is independent of render speed.`);
-    if (p.optimize && blob.size > src.file.size) notes.push(`Output exceeds source (${formatBytes(blob.size)} vs ${formatBytes(src.file.size)}). Use Target size or lower the bitrate.`);
+    if (p.optimize && blob.size > src.file.size) notes.push(`Output exceeds source (${formatBytes(blob.size)} vs ${formatBytes(src.file.size)}). Lower the bitrate.`);
 
-    return {
-      blob, frames: made, codec: wc.codecKind, notice: notes.join(' '),
-      shader: p.doRestore ? engineSpec(p.shader).name : null,
-      exact: stats.mode === 'gpu',
-    };
-  }, [seekExact]);
+    return { blob, frames: made, codec: wc.codecKind, mime: 'video/webm', notice: notes.join(' ') };
+  }, [render, noteSeek, seekExact]);
 
-  /* ── LIVE fallback ── */
+  /* live fallback */
   const runLive = useCallback(async (
-    src: Source, v: HTMLVideoElement, p: Params,
-    inPt: number, outPt: number, w: number, h: number, bps: number
-  ): Promise<{ blob: Blob; frames: number; codec: VideoCodec; mime: string; notice: string | null; shader: string | null; exact: boolean }> => {
-    const pipe = pipeRef.current;
-    if (!pipe) throw new Error('Pipeline unavailable.');
-
+    src: Source, v: HTMLVideoElement, p: Params, inPt: number, outPt: number,
+    w: number, h: number, bps: number
+  ) => {
     let picked = probeRecorder(p.codec, p.audio);
-    let audioDropped = false;
-    if (!picked && p.audio) { picked = probeRecorder(p.codec, false); audioDropped = !!picked; }
-    if (!picked) throw new Error('No AV1 or VP9 encoder in this browser. Studio never falls back to VP8 or H.264.');
+    let dropped = false;
+    if (!picked && p.audio) { picked = probeRecorder(p.codec, false); dropped = !!picked; }
+    if (!picked) throw new Error('No AV1 or VP9 encoder here. Studio never falls back to VP8 or H.264.');
 
     const span = outPt - inPt;
-    const canvas = workCanvasRef.current ?? document.createElement('canvas');
-    workCanvasRef.current = canvas;
+    const canvas = workRef.current ?? document.createElement('canvas');
+    workRef.current = canvas;
     canvas.width = w; canvas.height = h;
     const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) throw new Error('Canvas unavailable.');
 
-    let audioTracks: MediaStreamTrack[] = [];
+    let tracks: MediaStreamTrack[] = [];
     let dest: MediaStreamAudioDestinationNode | null = null;
-    const actx = ensureAudioGraph();
-    if (p.audio && !audioDropped && actx && audioSrcRef.current) {
+    const actx = ensureAudio();
+    if (p.audio && !dropped && actx && audioSrc.current) {
       try {
         dest = actx.createMediaStreamDestination();
-        audioSrcRef.current.connect(dest);
-        audioTracks = dest.stream.getAudioTracks();
-      } catch { audioTracks = []; }
+        audioSrc.current.connect(dest);
+        tracks = dest.stream.getAudioTracks();
+      } catch { tracks = []; }
     }
     const stream = canvas.captureStream(p.fps);
-    audioTracks.forEach((t) => stream.addTrack(t));
+    tracks.forEach((t) => stream.addTrack(t));
 
     const rec = new MediaRecorder(stream, {
       mimeType: picked.mime, videoBitsPerSecond: bps, audioBitsPerSecond: 96_000,
     });
-    recorderRef.current = rec;
-    const codecUsed = picked.codec;
+    recRef.current = rec;
+    const codec = picked.codec;
     const parts: Blob[] = [];
-    rec.ondataavailable = (e) => { if (e.data?.size) parts.push(e.data); };
+    rec.ondataavailable = (e) => { if (e.data && e.data.size) parts.push(e.data); };
     const finished = new Promise<Blob>((res, rej) => {
       rec.onstop = () => res(new Blob(parts, { type: picked!.mime }));
       rec.onerror = () => rej(new Error('Recorder error'));
@@ -1661,11 +1168,8 @@ export default function DesktopStudioPage() {
 
     await seekExact(v, inPt);
     {
-      const raw = await createImageBitmap(v);
-      const out = await pipe.process(raw, w, h, 0);
-      ctx.clearRect(0, 0, w, h);
-      ctx.drawImage(out, 0, 0, w, h);
-      out.close();
+      const out = render(v, src.width, src.height, w, h, 0);
+      if (out) { ctx.clearRect(0, 0, w, h); ctx.drawImage(out.canvas, 0, 0, w, h); }
     }
 
     let made = 0, mark = 0, busy = false, stopped = false;
@@ -1676,7 +1180,7 @@ export default function DesktopStudioPage() {
 
     const cleanup = () => {
       stopped = true;
-      if (dest && audioSrcRef.current) { try { audioSrcRef.current.disconnect(dest); } catch { /* ignore */ } }
+      if (dest && audioSrc.current) { try { audioSrc.current.disconnect(dest); } catch { /* ignore */ } }
       stream.getTracks().forEach((t) => { if (t.kind === 'video') t.stop(); });
     };
 
@@ -1687,30 +1191,18 @@ export default function DesktopStudioPage() {
       }
       if (!busy) {
         busy = true;
-        void (async () => {
-          try {
-            const raw = await createImageBitmap(v);
-            const out = await pipe.process(raw, w, h, made);
-            if (!stopped && !abortRef.current) {
-              ctx.clearRect(0, 0, w, h);
-              ctx.drawImage(out, 0, 0, w, h);
-              made++;
-            }
-            out.close();
-          } catch { /* keep last frame */ }
-          busy = false;
-        })();
+        try {
+          const out = render(v, src.width, src.height, w, h, made);
+          if (out) { ctx.clearRect(0, 0, w, h); ctx.drawImage(out.canvas, 0, 0, w, h); made++; }
+        } catch { /* keep last */ }
+        busy = false;
       }
       setTime(v.currentTime);
       const now = performance.now();
       if (now - mark > 200) {
         mark = now;
         const ratio = clamp((v.currentTime - inPt) / span, 0, 1);
-        setJob((j) => ({
-          ...j, stage: 'shader', frames: made, progress: Math.round(6 + ratio * 88),
-          shaderUsed: p.doRestore ? engineSpec(p.shader).name : null,
-          shaderExact: pipe.mode === 'gpu',
-        }));
+        setJob((j) => ({ ...j, frames: made, progress: Math.round(6 + ratio * 88) }));
       }
       if (v.ended || v.currentTime >= outPt - 0.005) {
         v.pause(); setPlaying(false);
@@ -1718,38 +1210,30 @@ export default function DesktopStudioPage() {
         window.setTimeout(() => { try { rec.stop(); } catch { /* ignore */ } }, 220);
         return;
       }
-      liveRafRef.current = requestAnimationFrame(tick);
+      liveRaf.current = requestAnimationFrame(tick);
     };
-    liveRafRef.current = requestAnimationFrame(tick);
+    liveRaf.current = requestAnimationFrame(tick);
 
     try {
       const blob = await finished;
       cleanup();
-      if (liveRafRef.current) cancelAnimationFrame(liveRafRef.current);
+      if (liveRaf.current) cancelAnimationFrame(liveRaf.current);
       v.pause(); setPlaying(false);
       if (abortRef.current) throw new Error('cancelled');
       const notes: string[] = [];
       const achieved = made / Math.max(0.001, span / p.speed);
-      if (achieved < p.fps * 0.85) {
-        notes.push(`Live capture produced ${achieved.toFixed(1)} unique fps against a ${p.fps} fps target, so some frames repeat. Switch Export path to Offline for frame-exact smoothness.`);
-      }
-      if (audioDropped || (p.audio && !audioTracks.length)) notes.push('Exported without audio.');
-      if (p.optimize && blob.size > src.file.size) notes.push('Output exceeds source — lower the bitrate or use Target size.');
-      return {
-        blob, frames: made, codec: codecUsed, mime: picked.mime,
-        notice: notes.length ? notes.join(' ') : null,
-        shader: p.doRestore ? engineSpec(p.shader).name : null,
-        exact: pipe.mode === 'gpu',
-      };
+      if (achieved < p.fps * 0.85) notes.push(`Live capture produced ${achieved.toFixed(1)} unique fps against a ${p.fps} fps target, so some frames repeat. Switch to Offline for frame-exact smoothness.`);
+      if (dropped || (p.audio && !tracks.length)) notes.push('Exported without audio.');
+      if (p.optimize && blob.size > src.file.size) notes.push('Output exceeds source — lower the bitrate.');
+      return { blob, frames: made, codec, mime: picked.mime, notice: notes.length ? notes.join(' ') : null };
     } finally {
       cleanup();
-      recorderRef.current = null;
+      recRef.current = null;
     }
-  }, [ensureAudioGraph, seekExact]);
+  }, [ensureAudio, render, seekExact]);
 
-  /* ── video orchestrator ── */
   const runVideo = useCallback(async () => {
-    const src = sourceRef.current, v = hiddenVideoRef.current;
+    const src = sourceRef.current, v = videoRef.current;
     if (!src || src.kind !== 'video' || !v || job.status === 'running') return;
     const p = paramsRef.current;
     const inPt = clamp(trimRef.current.in, 0, src.duration);
@@ -1761,152 +1245,105 @@ export default function DesktopStudioPage() {
     v.pause(); setPlaying(false);
     const started = performance.now();
     const { w, h } = targetDims(src, p);
-    const bps = effectiveBitrate(p, span);
+    const bps = Math.round(p.bitrate * 1_000_000);
 
-    if (jobTimer.current) window.clearInterval(jobTimer.current);
-    jobTimer.current = window.setInterval(() => {
+    if (timerRef.current) window.clearInterval(timerRef.current);
+    timerRef.current = window.setInterval(() => {
       setJob((j) => (j.status === 'running' ? { ...j, elapsed: performance.now() - started } : j));
     }, 80);
 
     setJob({
-      status: 'running', phase: 'prepare', stage: 'probe', progress: 2, elapsed: 0,
-      error: null, notice: null, shaderUsed: null, shaderExact: false,
-      codecUsed: null, pathUsed: null,
-      outW: w, outH: h, outBytes: 0, url: null, kind: 'video', mime: null,
-      frames: 0, totalFrames: 0, renderFps: 0,
+      ...IDLE_JOB, status: 'running', stage: 'probe', progress: 2,
+      outW: w, outH: h, kind: 'video',
+      shaderUsed: p.doRestore ? engineSpec(p.shader).name : null,
+      exact: stats.accelerated,
     });
     sfx.select();
 
-    let result: {
-      blob: Blob; frames: number; codec: VideoCodec; mime: string;
-      notice: string | null; path: ExportMode; shader: string | null; exact: boolean;
-    } | null = null;
-    let fallbackNote: string | null = null;
-
     try {
+      let result: { blob: Blob; frames: number; codec: VideoCodec; mime: string; notice: string | null; path: ExportMode } | null = null;
+      let fallback: string | null = null;
+
       if (p.exportMode === 'offline') {
         const wc = await probeWebCodecs(p.codec, w, h, p.fps, bps);
         if (wc) {
           try {
             const off = await runOffline(src, v, p, inPt, outPt, w, h, bps, wc, started);
-            if (off) {
-              result = {
-                blob: off.blob, frames: off.frames, codec: off.codec, mime: 'video/webm',
-                notice: off.notice, path: 'offline', shader: off.shader, exact: off.exact,
-              };
-            } else fallbackNote = 'Offline mux failed its decode check — fell back to live capture.';
+            if (off) result = { ...off, path: 'offline' };
+            else fallback = 'Offline mux failed its decode check — fell back to live capture.';
           } catch (e) {
             if (e instanceof Error && e.message === 'cancelled') throw e;
-            fallbackNote = `Offline encode failed (${e instanceof Error ? e.message : 'unknown'}) — fell back to live capture.`;
+            fallback = `Offline encode failed (${e instanceof Error ? e.message : 'unknown'}) — fell back to live capture.`;
           }
-        } else fallbackNote = 'WebCodecs unavailable for this codec/resolution — using live capture.';
+        } else fallback = 'WebCodecs unavailable for this codec/resolution — using live capture.';
       }
 
       if (!result) {
         if (abortRef.current) throw new Error('cancelled');
-        setJob((j) => ({ ...j, phase: 'live', stage: 'capture', progress: 5, pathUsed: 'live', frames: 0 }));
+        setJob((j) => ({ ...j, stage: 'capture', progress: 5, path: 'live', frames: 0 }));
         const live = await runLive(src, v, p, inPt, outPt, w, h, bps);
         result = { ...live, path: 'live' };
-        if (fallbackNote) result.notice = `${fallbackNote} ${live.notice ?? ''}`.trim();
+        if (fallback) result.notice = `${fallback} ${live.notice ?? ''}`.trim();
       }
 
       if (abortRef.current) throw new Error('cancelled');
-      if (resultUrlRef.current) URL.revokeObjectURL(resultUrlRef.current);
+      if (resultRef.current) URL.revokeObjectURL(resultRef.current);
       const url = URL.createObjectURL(result.blob);
-      resultUrlRef.current = url;
+      resultRef.current = url;
 
-      const tc = document.createElement('canvas');
-      const ts = 120 / Math.max(w, h);
-      tc.width = Math.max(1, Math.round(w * ts)); tc.height = Math.max(1, Math.round(h * ts));
-      const wc2 = workCanvasRef.current;
-      if (wc2) tc.getContext('2d')?.drawImage(wc2, 0, 0, tc.width, tc.height);
-
-      setHistory((hh) => [{
-        id: `${Date.now()}`, name: src.file.name, at: Date.now(),
-        thumb: tc.toDataURL('image/jpeg', 0.6), params: { ...p },
-        srcBytes: src.file.size, outBytes: result!.blob.size, w, h,
-        kind: 'video' as MediaKind, shader: result!.shader,
-        codec: result!.codec, path: result!.path, duration: span / p.speed,
-      }, ...hh].slice(0, 12));
-
-      if (jobTimer.current) window.clearInterval(jobTimer.current);
+      if (timerRef.current) window.clearInterval(timerRef.current);
       setJob({
-        status: 'done', phase: 'complete', stage: 'encode', progress: 100,
+        status: 'done', stage: 'encode', progress: 100,
         elapsed: performance.now() - started, error: null, notice: result.notice,
-        shaderUsed: result.shader, shaderExact: result.exact,
-        codecUsed: result.codec, pathUsed: result.path,
-        outW: w, outH: h, outBytes: result.blob.size, url, kind: 'video',
-        mime: result.mime, frames: result.frames, totalFrames: result.frames,
+        shaderUsed: p.doRestore ? engineSpec(p.shader).name : null,
+        exact: stats.accelerated, codec: result.codec, path: result.path,
+        outW: w, outH: h, bytes: result.blob.size, url, kind: 'video',
+        frames: result.frames, total: result.frames,
         renderFps: result.frames / Math.max(0.001, (performance.now() - started) / 1000),
       });
       sfx.success();
       toast(`${result.path === 'offline' ? 'Frame-exact' : 'Live'} · ${result.codec.toUpperCase()} · ${result.frames} frames · ${formatBytes(result.blob.size)}`, 'ok');
     } catch (e) {
-      if (jobTimer.current) window.clearInterval(jobTimer.current);
-      if (liveRafRef.current) cancelAnimationFrame(liveRafRef.current);
+      if (timerRef.current) window.clearInterval(timerRef.current);
+      if (liveRaf.current) cancelAnimationFrame(liveRaf.current);
       v.pause(); setPlaying(false);
       const cancelled = e instanceof Error && e.message === 'cancelled';
       setJob((j) => ({
-        ...j, status: cancelled ? 'idle' : 'error', phase: '', stage: '', progress: 0,
+        ...j, status: cancelled ? 'idle' : 'error', stage: '', progress: 0,
         error: cancelled ? null : e instanceof Error ? e.message : 'Export failed',
       }));
       if (cancelled) toast('Export cancelled.', 'info');
-      else { sfx.fail(); toast('Export failed — see the run panel.', 'warn'); }
-    } finally {
-      recorderRef.current = null;
-    }
-  }, [job.status, runOffline, runLive, sfx, toast]);
+      else { sfx.fail(); toast('Export failed — see the run report.', 'warn'); }
+    } finally { recRef.current = null; }
+  }, [job.status, runOffline, runLive, sfx, toast, stats.accelerated]);
 
-  /* ── still pipeline ── */
   const runImage = useCallback(async () => {
     const src = sourceRef.current;
-    const pipe = pipeRef.current;
-    if (!src || src.kind !== 'image' || !src.bitmap || !pipe || job.status === 'running') return;
+    if (!src || src.kind !== 'image' || !src.bitmap || job.status === 'running') return;
     abortRef.current = false;
     const started = performance.now();
-    if (jobTimer.current) window.clearInterval(jobTimer.current);
-    jobTimer.current = window.setInterval(() => {
+    if (timerRef.current) window.clearInterval(timerRef.current);
+    timerRef.current = window.setInterval(() => {
       setJob((j) => (j.status === 'running' ? { ...j, elapsed: performance.now() - started } : j));
     }, 80);
-    const stage = (s: string, pr: number) => setJob((j) => ({ ...j, stage: s, progress: pr }));
-    setJob({
-      status: 'running', phase: 'still', stage: 'decode', progress: 4, elapsed: 0,
-      error: null, notice: null, shaderUsed: null, shaderExact: false,
-      codecUsed: null, pathUsed: null, outW: 0, outH: 0, outBytes: 0,
-      url: null, kind: 'image', mime: null, frames: 1, totalFrames: 1, renderFps: 0,
-    });
+    setJob({ ...IDLE_JOB, status: 'running', stage: 'shader', progress: 30, kind: 'image', total: 1 });
     sfx.select();
-    const yieldF = () => new Promise<void>((r) => window.setTimeout(r, 0));
-
     try {
-      await yieldF();
+      await new Promise((r) => window.setTimeout(r, 0));
       const p = paramsRef.current;
-      stage('shader', 40); await yieldF();
-
       const shrink = Math.min(1, p.maxSide / Math.max(src.width * p.scale, src.height * p.scale));
       const tw = even(src.width * p.scale * shrink), th = even(src.height * p.scale * shrink);
-      const work = workCanvasRef.current ?? document.createElement('canvas');
-      workCanvasRef.current = work;
+      const work = workRef.current ?? document.createElement('canvas');
+      workRef.current = work;
       work.width = tw; work.height = th;
-      const wctx = work.getContext('2d');
-      if (!wctx) throw new Error('Canvas context unavailable.');
+      const cx = work.getContext('2d');
+      if (!cx) throw new Error('Canvas unavailable.');
+      const out = render(src.bitmap, src.width, src.height, tw, th, 0);
+      if (abortRef.current) throw new Error('cancelled');
+      if (out) { cx.clearRect(0, 0, tw, th); cx.drawImage(out.canvas, 0, 0, tw, th); }
 
-      const raw = await createImageBitmap(src.bitmap);
-      const out = await pipe.process(raw, tw, th, 0);
-      if (abortRef.current) { out.close(); throw new Error('cancelled'); }
-      wctx.clearRect(0, 0, tw, th);
-      wctx.drawImage(out, 0, 0, tw, th);
-      out.close();
-
-      const stats = pipe.stats;
-      const notes: string[] = [];
-      if (p.doRestore) {
-        notes.push(stats.mode === 'gpu'
-          ? `${engineSpec(p.shader).name} ran on the GPU in ${stats.passes} fused passes.`
-          : 'WebGL2 unavailable — CPU chain used.');
-      }
-
-      stage('encode', 90); await yieldF();
+      setJob((j) => ({ ...j, stage: 'encode', progress: 88, frames: 1 }));
+      await new Promise((r) => window.setTimeout(r, 0));
       const mime = p.format === 'png' ? 'image/png' : p.format === 'jpeg' ? 'image/jpeg' : 'image/webp';
       let blob = await canvasToBlob(work, mime, p.quality / 100);
       let usedQ = p.quality;
@@ -1917,45 +1354,31 @@ export default function DesktopStudioPage() {
         }
       }
       if (abortRef.current) throw new Error('cancelled');
-
-      if (resultUrlRef.current) URL.revokeObjectURL(resultUrlRef.current);
+      if (resultRef.current) URL.revokeObjectURL(resultRef.current);
       const url = URL.createObjectURL(blob);
-      resultUrlRef.current = url;
-
-      const tc = document.createElement('canvas');
-      const ts = 120 / Math.max(tw, th);
-      tc.width = Math.max(1, Math.round(tw * ts)); tc.height = Math.max(1, Math.round(th * ts));
-      tc.getContext('2d')?.drawImage(work, 0, 0, tc.width, tc.height);
-
-      const shaderName = p.doRestore ? engineSpec(p.shader).name : null;
-      setHistory((h) => [{
-        id: `${Date.now()}`, name: src.file.name, at: Date.now(),
-        thumb: tc.toDataURL('image/jpeg', 0.6), params: { ...p, quality: usedQ },
-        srcBytes: src.file.size, outBytes: blob.size, w: tw, h: th,
-        kind: 'image' as MediaKind, shader: shaderName, codec: null, path: null, duration: 0,
-      }, ...h].slice(0, 12));
-
-      if (jobTimer.current) window.clearInterval(jobTimer.current);
+      resultRef.current = url;
+      if (timerRef.current) window.clearInterval(timerRef.current);
       setJob({
-        status: 'done', phase: 'complete', stage: 'encode', progress: 100,
+        status: 'done', stage: 'encode', progress: 100,
         elapsed: performance.now() - started, error: null,
-        notice: notes.length ? notes.join(' ') : null,
-        shaderUsed: shaderName, shaderExact: stats.mode === 'gpu',
-        codecUsed: null, pathUsed: null, outW: tw, outH: th, outBytes: blob.size,
-        url, kind: 'image', mime, frames: 1, totalFrames: 1, renderFps: 0,
+        notice: usedQ !== p.quality ? `Size gate stepped quality to ${usedQ}.` : null,
+        shaderUsed: p.doRestore ? engineSpec(p.shader).name : null,
+        exact: stats.accelerated, codec: null, path: null,
+        outW: tw, outH: th, bytes: blob.size, url, kind: 'image',
+        frames: 1, total: 1, renderFps: 0,
       });
       sfx.success(); toast(`Restored ${tw}×${th} · ${formatBytes(blob.size)}`, 'ok');
     } catch (e) {
-      if (jobTimer.current) window.clearInterval(jobTimer.current);
+      if (timerRef.current) window.clearInterval(timerRef.current);
       const cancelled = e instanceof Error && e.message === 'cancelled';
       setJob((j) => ({
-        ...j, status: cancelled ? 'idle' : 'error', phase: '', stage: '', progress: 0,
+        ...j, status: cancelled ? 'idle' : 'error', stage: '', progress: 0,
         error: cancelled ? null : e instanceof Error ? e.message : 'Processing failed',
       }));
       if (cancelled) toast('Run cancelled.', 'info');
-      else { sfx.fail(); toast('Processing failed — see the run panel.', 'warn'); }
+      else { sfx.fail(); toast('Processing failed — see the run report.', 'warn'); }
     }
-  }, [job.status, sfx, toast]);
+  }, [job.status, render, sfx, toast, stats.accelerated]);
 
   const runProcess = useCallback(() => {
     const s = sourceRef.current; if (!s) return;
@@ -1964,47 +1387,42 @@ export default function DesktopStudioPage() {
 
   const cancelRun = useCallback(() => {
     abortRef.current = true;
-    const v = hiddenVideoRef.current;
+    const v = videoRef.current;
     if (v) { v.pause(); setPlaying(false); }
-    try { recorderRef.current?.stop(); } catch { /* ignore */ }
-    if (liveRafRef.current) cancelAnimationFrame(liveRafRef.current);
+    try { recRef.current?.stop(); } catch { /* ignore */ }
+    if (liveRaf.current) cancelAnimationFrame(liveRaf.current);
   }, []);
 
   const saveFrame = useCallback(async () => {
-    const src = sourceRef.current, v = hiddenVideoRef.current;
-    const pipe = pipeRef.current;
-    if (!src || src.kind !== 'video' || !v || !pipe) return;
+    const src = sourceRef.current, v = videoRef.current;
+    if (!src || src.kind !== 'video' || !v) return;
     v.pause(); setPlaying(false);
     const p = paramsRef.current;
     try {
-      const scale = 2;
       const cap = Math.min(p.maxSide, 3840);
-      const s = Math.min(1, cap / Math.max(src.width * scale, src.height * scale));
-      const tw = even(src.width * scale * s), th = even(src.height * scale * s);
-      const c = workCanvasRef.current ?? document.createElement('canvas');
-      workCanvasRef.current = c;
+      const s = Math.min(1, cap / Math.max(src.width * 2, src.height * 2));
+      const tw = even(src.width * 2 * s), th = even(src.height * 2 * s);
+      const c = workRef.current ?? document.createElement('canvas');
+      workRef.current = c;
       c.width = tw; c.height = th;
       const cx = c.getContext('2d');
       if (!cx) throw new Error('Canvas unavailable.');
-      const raw = await createImageBitmap(v);
-      const out = await pipe.process(raw, tw, th, Math.floor(v.currentTime * 60));
-      cx.clearRect(0, 0, tw, th);
-      cx.drawImage(out, 0, 0, tw, th);
-      out.close();
+      const out = render(v, src.width, src.height, tw, th, Math.floor(v.currentTime * 60));
+      if (out) { cx.clearRect(0, 0, tw, th); cx.drawImage(out.canvas, 0, 0, tw, th); }
       const blob = await canvasToBlob(c, 'image/png', 1);
-      if (resultUrlRef.current) URL.revokeObjectURL(resultUrlRef.current);
+      if (resultRef.current) URL.revokeObjectURL(resultRef.current);
       const url = URL.createObjectURL(blob);
-      resultUrlRef.current = url;
+      resultRef.current = url;
       const name = p.doRestore ? engineSpec(p.shader).name : 'canvas resample';
       setJob((j) => ({
-        ...j, status: 'done', phase: 'complete', kind: 'image', url, outBytes: blob.size,
-        mime: 'image/png', outW: tw, outH: th, codecUsed: null, pathUsed: null,
-        shaderUsed: p.doRestore ? name : null, shaderExact: pipe.mode === 'gpu',
+        ...j, status: 'done', stage: 'encode', progress: 100, kind: 'image', url,
+        bytes: blob.size, outW: tw, outH: th, codec: null, path: null,
+        shaderUsed: p.doRestore ? name : null, exact: stats.accelerated,
         notice: `Frame at ${formatTime(v.currentTime)} restored with ${name} at ${tw}×${th}.`,
       }));
-      sfx.success(); toast(`Frame saved · ${name} · ${tw}×${th}`, 'ok');
+      sfx.success(); toast(`Frame saved · ${tw}×${th}`, 'ok');
     } catch { sfx.fail(); toast('Frame grab failed.', 'warn'); }
-  }, [sfx, toast]);
+  }, [render, sfx, toast, stats.accelerated]);
 
   const exportResult = useCallback(() => {
     if (!job.url) { toast('Run the pipeline first to produce an export.', 'warn'); return; }
@@ -2013,14 +1431,13 @@ export default function DesktopStudioPage() {
     a.href = job.url;
     const base = (src?.file.name || 'media').replace(/\.[^.]+$/, '');
     a.download = job.kind === 'video'
-      ? `${base}_rx_${job.codecUsed ?? 'av1'}_${job.pathUsed ?? 'live'}_${job.outW}x${job.outH}.webm`
+      ? `${base}_rx_${job.codec ?? 'av1'}_${job.path ?? 'live'}_${job.outW}x${job.outH}.webm`
       : `${base}_rx_${job.outW}x${job.outH}.${params.format === 'jpeg' ? 'jpg' : params.format}`;
     a.click();
     sfx.select(); toast('Export saved to your downloads.', 'ok');
-  }, [job.url, job.kind, job.codecUsed, job.pathUsed, job.outW, job.outH, params.format, sfx, toast]);
+  }, [job, params.format, sfx, toast]);
 
-  /* ffmpeg mirror — reference only, nothing is sent to the backend */
-  const ffmpegChain = useMemo(() => {
+  const ffmpegCommand = useMemo(() => {
     const src = sourceRef.current;
     const dn = (params.denoise / 100) * 3;
     const parts: string[] = [];
@@ -2029,10 +1446,9 @@ export default function DesktopStudioPage() {
     if (params.contrast !== 0 || params.saturation !== 0) {
       parts.push(`eq=contrast=${(1 + params.contrast / 100).toFixed(3)}:saturation=${(1 + params.saturation / 100).toFixed(3)}`);
     }
-    const sharpenInChain = !(params.doRestore && params.shader === 'fsr');
-    if (sharpenInChain && params.sharpen > 0) parts.push(`cas=${((params.sharpen / 100) * 0.8).toFixed(2)}`);
+    const inChain = !(params.doRestore && params.shader === 'fsr');
+    if (inChain && params.sharpen > 0) parts.push(`cas=${((params.sharpen / 100) * 0.8).toFixed(2)}`);
     if (params.grain > 0) parts.push(`noise=alls=${Math.round((params.grain / 100) * 14)}:allf=t`);
-
     const up = params.shader === 'robidoux' ? 'ewa_robidoux'
       : params.shader === 'robidouxsharp' ? 'ewa_robidouxsharp' : 'ewa_lanczossharp';
     if (src?.kind === 'video') {
@@ -2046,21 +1462,16 @@ export default function DesktopStudioPage() {
     } else if (params.scale !== 1) {
       parts.unshift(`scale=iw*${params.scale}:ih*${params.scale}:flags=lanczos+accurate_rnd`);
     }
-    return parts.filter(Boolean).join(',') || 'null';
-  }, [params, source]);
-
-  const ffmpegCommand = useMemo(() => {
-    const src = sourceRef.current;
-    if (src?.kind !== 'video') return `-vf "${ffmpegChain}"`;
+    const vf = parts.filter(Boolean).join(',') || 'null';
+    if (src?.kind !== 'video') return `-vf "${vf}"`;
     const trim = trimOut > trimIn ? `-ss ${trimIn.toFixed(2)} -to ${trimOut.toFixed(2)} ` : '';
     const audio = params.audio ? '-c:a libopus -b:a 96k -ac 2 -ar 48000' : '-an';
-    const bps = effectiveBitrate(params, Math.max(0.1, trimOut - trimIn));
-    const preset = params.qualityMode === 'speed' ? 10 : params.qualityMode === 'performance' ? 4 : 6;
+    const preset = params.qualityMode === 'speed' ? 10 : params.qualityMode === 'performance' ? 4 : 7;
     const video = params.codec === 'av1'
-      ? `-c:v libsvtav1 -preset ${preset} -crf 30 -svtav1-params lp=4:tune=0 -b:v ${Math.round(bps / 1000)}k`
-      : `-c:v libvpx-vp9 -crf 30 -b:v ${Math.round(bps / 1000)}k -row-mt 1 -deadline good -cpu-used 2`;
-    return `ffmpeg ${trim}-i input.mp4 -vf "${ffmpegChain}" ${video} ${audio} output.webm`;
-  }, [ffmpegChain, source, trimIn, trimOut, params]);
+      ? `-c:v libsvtav1 -preset ${preset} -crf 30 -svtav1-params lp=4:tune=0`
+      : `-c:v libvpx-vp9 -crf 30 -b:v 0 -row-mt 1 -deadline good -cpu-used 2`;
+    return `ffmpeg ${trim}-i input.mp4 -vf "${vf}" ${video} ${audio} output.webm`;
+  }, [params, source, trimIn, trimOut]);
 
   const copyChain = useCallback(async () => {
     try { await navigator.clipboard.writeText(ffmpegCommand); sfx.select(); toast('FFmpeg command copied.', 'ok'); }
@@ -2071,47 +1482,26 @@ export default function DesktopStudioPage() {
     const r = (a: number, b: number) => Math.round(a + Math.random() * (b - a));
     const pick = SHADERS[Math.floor(Math.random() * SHADERS.length)].id as ShaderId;
     patch({
-      shader: pick, antiring: r(45, 95),
-      denoise: r(0, 55), deband: r(4, 44), contrast: r(-8, 14),
-      saturation: r(-12, 18), sharpen: r(10, 60), grain: Math.random() > 0.7 ? r(6, 24) : 0,
+      shader: pick, antiring: r(45, 95), denoise: r(0, 55), deband: r(4, 44),
+      contrast: r(-8, 14), saturation: r(-12, 18), sharpen: r(10, 60),
+      grain: Math.random() > 0.7 ? r(6, 24) : 0,
     });
     sfx.tick(); toast(`Randomised · ${engineSpec(pick).name}`, 'info');
   }, [patch, sfx, toast]);
 
   const resetParams = useCallback(() => {
-    setParams((p) => ({
-      ...DEFAULT_PARAMS, codec: p.codec, resolution: p.resolution,
-      maxSide: p.maxSide, exportMode: p.exportMode, format: p.format,
-      decodeLanes: p.decodeLanes,
-    }));
+    setParams((p) => ({ ...DEFAULTS, codec: p.codec, format: p.format, decodeLanes: p.decodeLanes }));
     sfx.tick(); toast('Reset to fast defaults.', 'info');
   }, [sfx, toast]);
 
-  const savePreset = useCallback(() => {
-    const name = presetName.trim();
-    if (!name) { toast('Give the preset a name first.', 'warn'); sfx.fail(); return; }
-    const p = paramsRef.current;
-    setUserPresets((u) => [{
-      id: `${Date.now()}`, name,
-      patch: {
-        shader: p.shader, doRestore: p.doRestore, antiring: p.antiring,
-        denoise: p.denoise, deband: p.deband, contrast: p.contrast, saturation: p.saturation,
-        sharpen: p.sharpen, grain: p.grain, scale: p.scale, resolution: p.resolution,
-        maxSide: p.maxSide, bitrate: p.bitrate, rateMode: p.rateMode, targetMB: p.targetMB,
-        fps: p.fps, codec: p.codec, speed: p.speed, exportMode: p.exportMode,
-        qualityMode: p.qualityMode, decodeLanes: p.decodeLanes,
-      },
-    }, ...u].slice(0, 16));
-    setPresetName(''); setSavingPreset(false);
-    sfx.success(); toast(`Preset saved · ${name}`, 'ok');
-  }, [presetName, sfx, toast]);
-
   const signOut = useCallback(() => {
-    cancelRun(); teardownSource();
-    localStorage.removeItem(SESSION_KEY); localStorage.removeItem('token'); localStorage.removeItem('tier');
+    cancelRun(); teardown();
+    localStorage.removeItem(SESSION_KEY);
+    localStorage.removeItem('token');
+    localStorage.removeItem('tier');
     setSession(null); setSource(null);
     sfx.select();
-  }, [sfx, cancelRun, teardownSource]);
+  }, [sfx, cancelRun, teardown]);
 
   const doInstall = useCallback(() => {
     if (installEvt) { installEvt.prompt(); sfx.select(); }
@@ -2131,7 +1521,6 @@ export default function DesktopStudioPage() {
     sfx.select();
   }, [patch, sfx, toast]);
 
-  /* shortcuts */
   useEffect(() => {
     if (!session) return;
     const onKey = (e: KeyboardEvent) => {
@@ -2147,12 +1536,12 @@ export default function DesktopStudioPage() {
       else if (!typing && e.key === ' ') { e.preventDefault(); if (isVid) togglePlay(); else setHolding(true); }
       else if (!typing && isVid && e.key === 'ArrowLeft') { e.preventDefault(); stepFrame(-1); }
       else if (!typing && isVid && e.key === 'ArrowRight') { e.preventDefault(); stepFrame(1); }
-      else if (!typing && isVid && e.key.toLowerCase() === 'i') { setTrimIn(clamp(hiddenVideoRef.current?.currentTime ?? 0, 0, trimOut - 0.1)); sfx.tick(); }
-      else if (!typing && isVid && e.key.toLowerCase() === 'o' && !mod) { setTrimOut(clamp(hiddenVideoRef.current?.currentTime ?? 0, trimIn + 0.1, sourceRef.current?.duration ?? 0)); sfx.tick(); }
-      else if (!typing && !mod && ['1', '2', '3'].includes(e.key)) { pickEngine(SHADERS[Number(e.key) - 1].id); }
+      else if (!typing && isVid && e.key.toLowerCase() === 'i') { setTrimIn(clamp(videoRef.current?.currentTime ?? 0, 0, trimOut - 0.1)); sfx.tick(); }
+      else if (!typing && isVid && e.key.toLowerCase() === 'o' && !mod) { setTrimOut(clamp(videoRef.current?.currentTime ?? 0, trimIn + 0.1, sourceRef.current?.duration ?? 0)); sfx.tick(); }
+      else if (!typing && !mod && ['1', '2', '3'].includes(e.key)) pickEngine(SHADERS[Number(e.key) - 1].id);
       else if (!typing && !mod && ['q', 'w', 'e'].includes(e.key.toLowerCase())) {
         const m = (['speed', 'balanced', 'performance'] as QualityMode[])[['q', 'w', 'e'].indexOf(e.key.toLowerCase())];
-        patch({ qualityMode: m, ...modeSettings(m) }); sfx.tick();
+        patch({ qualityMode: m, ...MODE_PATCH[m] }); sfx.tick();
       }
       else if (!typing && !mod && e.key.toLowerCase() === 'b') { patch({ doRestore: !paramsRef.current.doRestore }); sfx.select(); }
       else if (!typing && e.key === '?') setHelpOpen((v) => !v);
@@ -2163,7 +1552,6 @@ export default function DesktopStudioPage() {
     return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('keyup', onUp); };
   }, [session, runProcess, exportResult, resetParams, cancelRun, job.status, helpOpen, patch, pickEngine, sfx, togglePlay, stepFrame, trimIn, trimOut]);
 
-  /* stage */
   const onSplitDown = (e: RPointerEvent<HTMLDivElement>) => {
     e.stopPropagation(); splitDrag.current = true;
     (e.target as HTMLElement).setPointerCapture(e.pointerId);
@@ -2187,7 +1575,6 @@ export default function DesktopStudioPage() {
     setView((v) => ({ ...v, zoom: clamp(v.zoom * (e.deltaY > 0 ? 0.9 : 1.1), 0.4, 6) }));
   };
 
-  /* timeline */
   const timeFromX = useCallback((cx: number) => {
     const r = timelineRef.current?.getBoundingClientRect();
     const dur = sourceRef.current?.duration ?? 0;
@@ -2212,17 +1599,16 @@ export default function DesktopStudioPage() {
   const pctOf = (t: number) => (duration > 0 ? clamp((t / duration) * 100, 0, 100) : 0);
   const outDims = source ? targetDims(source, params) : { w: 0, h: 0 };
   const span = Math.max(0, trimOut - trimIn);
-  const bps = effectiveBitrate(params, Math.max(0.1, span));
-  const estBytes = (bps / 8 + (params.audio ? 12_000 : 0)) * (span / params.speed);
   const totalFrames = Math.max(1, Math.round((span / params.speed) * params.fps));
-  const delta = job.outBytes && source ? ((job.outBytes - source.file.size) / source.file.size) * 100 : 0;
+  const estBytes = (params.bitrate * 125_000 + (params.audio ? 12_000 : 0)) * (span / params.speed);
+  const delta = job.bytes && source ? ((job.bytes - source.file.size) / source.file.size) * 100 : 0;
   const pixelGain = source && job.outW ? (job.outW * job.outH) / (source.width * source.height) : 0;
   const isVideo = source?.kind === 'video';
   const busy = job.status === 'running';
-  const encoderReady = !!(caps.av1 || caps.vp9 || caps.webcodecs);
   const budgetMs = 1000 / params.fps;
-  const overBudget = pipeStats.msPerFrame > budgetMs;
+  const overBudget = stats.msPerFrame > budgetMs;
   const slotSpec = slotNote ? engineSpec(slotNote) : null;
+  const encoderReady = !!(caps.av1 || caps.vp9 || caps.webcodecs);
 
   if (!booted) {
     return (
@@ -2243,13 +1629,13 @@ export default function DesktopStudioPage() {
         <LockScreen
           onSession={(s) => { setSession(s); toast(`Welcome, ${s.email}`, 'ok'); }}
           sfx={sfx} muted={muted} onMute={() => setMuted((m) => !m)}
-          standalone={standalone} installReady={!!installEvt} onInstall={doInstall} caps={caps}
+          installEvt={installEvt} onInstall={doInstall} standalone={standalone} caps={caps}
         />
       </>
     );
   }
 
-  const showLeft = wide || pane === 'library';
+  const showLeft = wide || pane === 'engines';
   const showStage = wide || pane === 'stage';
   const showRight = wide || pane === 'controls';
 
@@ -2268,27 +1654,27 @@ export default function DesktopStudioPage() {
           <span className="h-2.5 w-2.5 rounded-full bg-[#a3e635]/70" />
         </div>
         <div className="ml-1.5 flex items-center gap-2">
-          <div className="grid h-6 w-6 place-items-center rounded-md bg-gradient-to-br from-[#f97316] to-[#e879f9] text-black"><IcoBolt size={13} /></div>
+          <div className="grid h-6 w-6 place-items-center rounded-md bg-gradient-to-br from-[#f97316] to-[#e879f9] text-black"><IBolt size={13} /></div>
           <span className="text-[12.5px] font-semibold tracking-tight">
             Reagan<span className="text-[#c084fc]">XS</span>
             <span className="ml-1.5 font-normal text-[#8d7566]">Studio</span>
           </span>
         </div>
         <div className="ml-1 hidden items-center gap-1.5 sm:flex">
-          <Chip tone={params.doRestore ? (pipeMode === 'gpu' ? 'lime' : 'amber') : 'neutral'}>
-            <IcoLayers size={10} /> {params.doRestore ? activeEngine.name.toUpperCase() : 'BYPASS'}
+          <Chip tone={params.doRestore ? (stats.accelerated ? 'lime' : 'amber') : 'neutral'}>
+            <ILayers size={10} /> {params.doRestore ? active.name.toUpperCase() : 'BYPASS'}
           </Chip>
-          <Chip tone={pipeMode === 'gpu' ? 'cyan' : 'neutral'}>
-            <IcoWorker size={10} /> {pipeMode === 'gpu' ? 'GPU WORKER' : pipeMode === 'bands' ? `${pipeLanes} BANDS` : 'MAIN'}
+          <Chip tone={stats.accelerated ? 'cyan' : 'neutral'}>
+            <IChip size={10} /> {stats.passes} PASS
           </Chip>
           <Chip tone={params.exportMode === 'offline' ? 'violet' : 'amber'}>
-            <IcoClock size={10} /> {params.exportMode === 'offline' ? 'EXACT' : 'LIVE'}
+            <IClock size={10} /> {params.exportMode === 'offline' ? 'EXACT' : 'LIVE'}
           </Chip>
         </div>
 
         {!wide ? (
           <div className="mx-auto flex rounded-lg border border-white/10 bg-white/[.03] p-0.5">
-            {(['library', 'stage', 'controls'] as const).map((p) => (
+            {(['engines', 'stage', 'controls'] as const).map((p) => (
               <button key={p} type="button" onClick={() => { setPane(p); sfx.tick(); }}
                 className={`rounded-md px-2.5 py-1 text-[10.5px] font-medium capitalize transition ${pane === p ? 'bg-[#f97316]/20 text-[#fdba74]' : 'text-[#8d7566]'}`}>{p}</button>
             ))}
@@ -2299,7 +1685,7 @@ export default function DesktopStudioPage() {
           {installEvt && !standalone ? (
             <button type="button" onClick={doInstall}
               className="hidden items-center gap-1.5 rounded-lg border border-[#c084fc]/40 bg-[#c084fc]/10 px-2.5 py-1 text-[11px] text-[#d8b4fe] transition hover:bg-[#c084fc]/20 sm:flex">
-              <IcoInstall size={13} /> Install
+              <IInstall size={13} /> Install
             </button>
           ) : null}
           <button type="button" onClick={() => setHelpOpen(true)}
@@ -2308,18 +1694,19 @@ export default function DesktopStudioPage() {
           <button type="button" onClick={() => { setMuted((m) => !m); if (muted) sfx.select(); }}
             aria-label={muted ? 'Unmute interface sound' : 'Mute interface sound'}
             className={`rounded-lg border p-1.5 transition ${muted ? 'border-white/10 bg-white/[.03] text-[#8d7566] hover:text-[#c9b3a3]' : 'border-[#22d3ee]/40 bg-[#22d3ee]/10 text-[#67e8f9]'}`}>
-            {muted ? <IcoMute size={14} /> : <IcoSound size={14} />}
+            {muted ? <IMute size={14} /> : <ISound size={14} />}
           </button>
-          <button type="button" onClick={signOut}
-            className="rounded-lg border border-white/10 bg-white/[.03] p-1.5 text-[#8d7566] transition hover:border-[#fb7185]/40 hover:text-[#fda4af]"
-            aria-label="Sign out"><IcoOut size={14} /></button>
+          <button type="button" onClick={signOut} aria-label="Sign out"
+            className="rounded-lg border border-white/10 bg-white/[.03] p-1.5 text-[#8d7566] transition hover:border-[#fb7185]/40 hover:text-[#fda4af]">
+            <IOut size={14} />
+          </button>
         </div>
       </header>
 
       <div className="relative z-10 flex min-h-0 flex-1">
         {showLeft ? (
           <aside className="rx-scroll flex w-full shrink-0 flex-col gap-3 overflow-y-auto border-r border-white/[.06] p-3 lg:w-[276px]">
-            <Panel title="Restoration engine" icon={<IcoLayers size={13} />}
+            <Panel title="Restoration engine" icon={<ILayers size={13} />}
               right={<span className="font-mono text-[10px] text-[#6d5a4e]">1–3</span>}>
               <div className="space-y-1.5">
                 {ENGINES.map((m, i) => {
@@ -2367,11 +1754,11 @@ export default function DesktopStudioPage() {
               </div>
             </Panel>
 
-            <Panel title="Pipeline" icon={<IcoWorker size={13} />}>
+            <Panel title="Pipeline" icon={<IChip size={13} />}>
               <div className="space-y-2.5">
                 {[
-                  ['Host', pipeMode === 'gpu' ? 'worker · offscreen' : pipeMode === 'bands' ? `${pipeLanes} band workers` : 'main thread', pipeMode === 'gpu'],
-                  ['Fused passes', pipeStats.passes ? String(pipeStats.passes) : '—', pipeStats.passes > 0 && pipeStats.passes <= 2],
+                  ['WebGL2 kernels', stats.accelerated ? 'compiled' : 'CPU fallback', stats.accelerated],
+                  ['Fused passes', stats.passes ? String(stats.passes) : '—', stats.passes > 0 && stats.passes <= 2],
                   ['Decode lanes', isVideo ? String(params.decodeLanes) : '—', isVideo && params.decodeLanes > 1],
                   ['WebCodecs', caps.webcodecs ? 'available' : 'absent', caps.webcodecs],
                   ['AV1 recorder', caps.av1 ?? 'absent', !!caps.av1],
@@ -2386,98 +1773,34 @@ export default function DesktopStudioPage() {
                 <p className="truncate font-mono text-[10.5px] text-[#c9b3a3]" title={hw.gpu}>{hw.gpu}</p>
                 <Meter value={(hw.cores / 16) * 100} accent="#f97316" label="cores" />
                 <Meter value={(hw.memory / 16) * 100} accent="#c084fc" label="memory" />
-                <Meter value={clamp((1 - pipeStats.msPerFrame / budgetMs) * 100, 0, 100)} accent={overBudget ? '#fbbf24' : '#a3e635'} label="headroom" />
+                <Meter value={clamp((1 - stats.msPerFrame / budgetMs) * 100, 0, 100)} accent={overBudget ? '#fbbf24' : '#a3e635'} label="headroom" />
                 <div className="flex flex-wrap gap-1.5 pt-0.5">
-                  <Chip tone={overBudget ? 'amber' : 'lime'}>{pipeStats.msPerFrame.toFixed(1)} ms/f</Chip>
-                  {isVideo ? <Chip tone="neutral">seek {seekMs.toFixed(0)} ms</Chip> : null}
-                  {pipeStats.shed > 0 ? <Chip tone="amber">shed {pipeStats.shed}</Chip> : null}
+                  <Chip tone={overBudget ? 'amber' : 'lime'}>{stats.msPerFrame.toFixed(1)} ms/f</Chip>
+                  {isVideo ? <Chip tone="neutral">seek {stats.seekMs.toFixed(0)} ms</Chip> : null}
+                  {stats.shed > 0 ? <Chip tone="amber">shed {stats.shed}</Chip> : null}
                 </div>
-                <Slider label="Decode lanes" value={params.decodeLanes} min={1} max={4} unit=""
-                  accent="#22d3ee" disabled={!isVideo}
+                <Slider label="Decode lanes" value={params.decodeLanes} min={1} max={4} accent="#22d3ee"
+                  disabled={!isVideo}
                   onChange={(v) => patch({ decodeLanes: v })} onCommit={() => sfx.tick()}
-                  hint="Video elements seeking in parallel. More lanes hide more seek latency; each costs a decoder." />
-                {pipeStats.shed > 0 ? (
+                  hint="Video elements seeking in parallel. Applies to the next clip you load." />
+                {stats.shed > 0 ? (
                   <p className="rounded-lg border border-[#fbbf24]/30 bg-[#fbbf24]/[.08] px-2 py-1.5 text-[10px] leading-snug text-[#fcd34d]">
-                    Governor shed {pipeStats.shed} optional pass{pipeStats.shed > 1 ? 'es' : ''} to hold the {budgetMs.toFixed(0)} ms budget. Resolution untouched.
+                    Governor shed {stats.shed} optional pass{stats.shed > 1 ? 'es' : ''} to hold the {budgetMs.toFixed(0)} ms budget. Resolution untouched.
                   </p>
                 ) : null}
               </div>
             </Panel>
 
-            <Panel title="Look presets" icon={<IcoWave size={13} />}
-              right={<button type="button" onClick={() => { setSavingPreset((s) => !s); sfx.tick(); }}
-                className="rounded p-1 text-[#8d7566] transition hover:text-[#a3e635]" aria-label="Save current setup"><IcoSave size={13} /></button>}>
-              <div className="space-y-2.5">
-                {savingPreset ? (
-                  <div className="flex gap-1.5">
-                    <input value={presetName} onChange={(e) => setPresetName(e.target.value)}
-                      onKeyDown={(e) => { if (e.key === 'Enter') savePreset(); }}
-                      placeholder="Name this setup…" maxLength={28}
-                      className="min-w-0 flex-1 rounded-lg border border-white/12 bg-[#120d0a] px-2.5 py-1.5 text-[11px] outline-none focus:border-[#a3e635]/50" />
-                    <button type="button" onClick={savePreset}
-                      className="shrink-0 rounded-lg bg-gradient-to-r from-[#a3e635] to-[#22d3ee] px-2.5 text-[11px] font-semibold text-black">Save</button>
-                  </div>
-                ) : null}
-                <div className="grid grid-cols-2 gap-1.5">
-                  {LOOK_PRESETS.map((p) => (
-                    <button key={p.id} type="button" title={p.hint}
-                      onClick={() => { patch(p.patch); sfx.tick(); toast(`Preset · ${p.name}`, 'info'); }}
-                      className="rounded-lg border border-white/[.07] bg-white/[.02] px-2 py-2 text-left text-[10.5px] font-medium text-[#c9b3a3] transition hover:border-[#c084fc]/40 hover:bg-[#c084fc]/[.08] hover:text-[#f7ece4]">{p.name}</button>
-                  ))}
-                </div>
-                {userPresets.length ? (
-                  <>
-                    <div className="h-px bg-white/[.07]" />
-                    <p className="font-mono text-[9.5px] uppercase tracking-wider text-[#8d7566]">Yours</p>
-                    <div className="space-y-1.5">
-                      {userPresets.map((u) => (
-                        <div key={u.id} className="group flex items-center gap-1.5">
-                          <button type="button" onClick={() => { patch(u.patch); sfx.select(); toast(`Preset · ${u.name}`, 'info'); }}
-                            className="min-w-0 flex-1 truncate rounded-lg border border-[#a3e635]/25 bg-[#a3e635]/[.06] px-2 py-1.5 text-left text-[10.5px] font-medium text-[#bef264] transition hover:bg-[#a3e635]/12">{u.name}</button>
-                          <button type="button" onClick={() => { setUserPresets((a) => a.filter((x) => x.id !== u.id)); sfx.tick(); }}
-                            className="shrink-0 rounded p-1 text-[#6d5a4e] opacity-0 transition hover:text-[#fda4af] group-hover:opacity-100"
-                            aria-label={`Delete preset ${u.name}`}><IcoTrash size={11} /></button>
-                        </div>
-                      ))}
-                    </div>
-                  </>
-                ) : null}
+            <Panel title="Look presets" icon={<IWave size={13} />}>
+              <div className="grid grid-cols-2 gap-1.5">
+                {LOOKS.map((p) => (
+                  <button key={p.id} type="button" title={p.hint}
+                    onClick={() => { patch(p.patch); sfx.tick(); toast(`Preset · ${p.name}`, 'info'); }}
+                    className="rounded-lg border border-white/[.07] bg-white/[.02] px-2 py-2 text-left text-[10.5px] font-medium text-[#c9b3a3] transition hover:border-[#c084fc]/40 hover:bg-[#c084fc]/[.08] hover:text-[#f7ece4]">
+                    {p.name}
+                  </button>
+                ))}
               </div>
-            </Panel>
-
-            <Panel title="Library" icon={<IcoFolder size={13} />}
-              right={history.length ? (
-                <button type="button" onClick={() => { setHistory([]); sfx.tick(); toast('Library cleared.', 'info'); }}
-                  className="rounded p-1 text-[#6d5a4e] transition hover:text-[#fda4af]" aria-label="Clear library"><IcoTrash size={12} /></button>
-              ) : null}>
-              {history.length === 0 ? (
-                <p className="text-[10.5px] leading-snug text-[#6d5a4e]">Completed runs land here with their full settings. Nothing yet.</p>
-              ) : (
-                <div className="space-y-1.5">
-                  {history.map((h) => (
-                    <div key={h.id} className="group flex items-center gap-2 rounded-lg border border-white/[.06] bg-white/[.02] p-1.5">
-                      <img src={h.thumb} alt="" className="h-9 w-9 shrink-0 rounded object-cover ring-1 ring-white/10" />
-                      <button type="button"
-                        onClick={() => {
-                          setParams({ ...h.params, shader: isShaderId(h.params.shader) ? h.params.shader : DEFAULT_SHADER });
-                          sfx.select(); toast(`Recalled ${h.name}`, 'info');
-                        }}
-                        className="min-w-0 flex-1 text-left">
-                        <p className="flex items-center gap-1 truncate text-[10.5px] font-medium text-[#c9b3a3]">
-                          {h.kind === 'video' ? <IcoFilm size={10} /> : <IcoImage size={10} />}
-                          <span className="truncate">{h.name}</span>
-                        </p>
-                        <p className="truncate font-mono text-[9.5px] text-[#6d5a4e]">
-                          {h.shader ? `${h.shader} · ` : ''}{h.w}×{h.h} · {formatBytes(h.outBytes)}
-                        </p>
-                      </button>
-                      <button type="button" onClick={() => { setHistory((a) => a.filter((x) => x.id !== h.id)); sfx.tick(); }}
-                        className="rounded p-1 text-[#6d5a4e] opacity-0 transition hover:text-[#fda4af] group-hover:opacity-100"
-                        aria-label={`Remove ${h.name}`}><IcoClose size={11} /></button>
-                    </div>
-                  ))}
-                </div>
-              )}
             </Panel>
           </aside>
         ) : null}
@@ -2487,50 +1810,50 @@ export default function DesktopStudioPage() {
             <div className="rx-scroll flex h-11 shrink-0 items-center gap-1.5 overflow-x-auto border-b border-white/[.06] bg-[#1a120d]/60 px-3">
               <button type="button" onClick={() => inputRef.current?.click()}
                 className="flex shrink-0 items-center gap-1.5 rounded-lg border border-white/10 bg-white/[.04] px-2.5 py-1.5 text-[11px] text-[#c9b3a3] transition hover:border-[#f97316]/40 hover:text-[#fdba74]">
-                <IcoFolder size={13} /> Open
+                <IFolder size={13} /> Open
               </button>
               <button type="button" onClick={() => void loadChart()}
                 className="hidden shrink-0 items-center gap-1.5 rounded-lg border border-white/10 bg-white/[.04] px-2.5 py-1.5 text-[11px] text-[#c9b3a3] transition hover:border-[#22d3ee]/40 hover:text-[#67e8f9] sm:flex">
-                <IcoGrid size={13} /> Test chart
+                <IGrid size={13} /> Test chart
               </button>
               <span className="mx-1 h-5 w-px shrink-0 bg-white/10" />
-              <Toggle label="Split" on={view.split > 2 && view.split < 98} icon={<IcoSplit size={12} />}
+              <Toggle label="Split" on={view.split > 2 && view.split < 98} icon={<ISplit size={12} />}
                 onClick={() => { setView((v) => ({ ...v, split: v.split > 2 && v.split < 98 ? 100 : 50 })); sfx.tick(); }} />
-              <Toggle label="Grid" on={view.grid} icon={<IcoGrid size={12} />}
+              <Toggle label="Grid" on={view.grid} icon={<IGrid size={12} />}
                 onClick={() => { setView((v) => ({ ...v, grid: !v.grid })); sfx.tick(); }} />
-              <Toggle label="Checker" on={view.checker} icon={<IcoChecker size={12} />}
+              <Toggle label="Checker" on={view.checker} icon={<ICheck size={12} />}
                 onClick={() => { setView((v) => ({ ...v, checker: !v.checker })); sfx.tick(); }} />
               <span className="mx-1 hidden h-5 w-px shrink-0 bg-white/10 sm:block" />
               <div className="hidden shrink-0 items-center gap-1 sm:flex">
                 <button type="button" aria-label="Zoom out" onClick={() => setView((v) => ({ ...v, zoom: clamp(v.zoom * 0.85, 0.4, 6) }))}
-                  className="rounded-lg border border-white/10 bg-white/[.03] p-1.5 text-[#8d7566] transition hover:text-[#c9b3a3]"><IcoZoomOut size={13} /></button>
+                  className="rounded-lg border border-white/10 bg-white/[.03] p-1.5 text-[#8d7566] transition hover:text-[#c9b3a3]"><IZout size={13} /></button>
                 <span className="w-11 text-center font-mono text-[10.5px] text-[#c9b3a3]">{Math.round(view.zoom * 100)}%</span>
                 <button type="button" aria-label="Zoom in" onClick={() => setView((v) => ({ ...v, zoom: clamp(v.zoom * 1.15, 0.4, 6) }))}
-                  className="rounded-lg border border-white/10 bg-white/[.03] p-1.5 text-[#8d7566] transition hover:text-[#c9b3a3]"><IcoZoomIn size={13} /></button>
+                  className="rounded-lg border border-white/10 bg-white/[.03] p-1.5 text-[#8d7566] transition hover:text-[#c9b3a3]"><IZin size={13} /></button>
                 <button type="button" aria-label="Fit to view" onClick={() => { setView((v) => ({ ...v, zoom: 1, panX: 0, panY: 0 })); sfx.tick(); }}
-                  className="rounded-lg border border-white/10 bg-white/[.03] p-1.5 text-[#8d7566] transition hover:text-[#c9b3a3]"><IcoFit size={13} /></button>
+                  className="rounded-lg border border-white/10 bg-white/[.03] p-1.5 text-[#8d7566] transition hover:text-[#c9b3a3]"><IFit size={13} /></button>
               </div>
               <div className="ml-auto flex shrink-0 items-center gap-1.5 pl-2">
                 {isVideo ? (
                   <button type="button" onClick={() => void saveFrame()} disabled={busy}
                     className="hidden items-center gap-1.5 rounded-lg border border-[#c084fc]/40 bg-[#c084fc]/10 px-3 py-1.5 text-[11px] font-medium text-[#d8b4fe] transition hover:bg-[#c084fc]/20 disabled:opacity-35 md:flex">
-                    <IcoImage size={12} /> Save frame
+                    <IImage size={12} /> Save frame
                   </button>
                 ) : null}
                 {busy ? (
                   <button type="button" onClick={cancelRun}
                     className="flex items-center gap-1.5 rounded-lg border border-[#fb7185]/45 bg-[#fb7185]/12 px-3 py-1.5 text-[11px] font-medium text-[#fda4af] transition hover:bg-[#fb7185]/20">
-                    <IcoClose size={12} /> Cancel
+                    <IClose size={12} /> Cancel
                   </button>
                 ) : (
                   <button type="button" onClick={runProcess} disabled={!source || (isVideo && !encoderReady)}
                     className="flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-[#f97316] to-[#e879f9] px-3.5 py-1.5 text-[11.5px] font-semibold text-black transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-35">
-                    <IcoPlay size={12} /> {isVideo ? `Export ${params.codec.toUpperCase()}` : 'Restore'}
+                    <IPlay size={12} /> {isVideo ? `Export ${params.codec.toUpperCase()}` : 'Restore'}
                   </button>
                 )}
                 <button type="button" onClick={exportResult} disabled={!job.url}
                   className="flex items-center gap-1.5 rounded-lg border border-[#a3e635]/40 bg-[#a3e635]/10 px-3 py-1.5 text-[11px] font-medium text-[#bef264] transition hover:bg-[#a3e635]/20 disabled:cursor-not-allowed disabled:opacity-30">
-                  <IcoDownload size={12} /> Save
+                  <IDown size={12} /> Save
                 </button>
               </div>
             </div>
@@ -2542,22 +1865,23 @@ export default function DesktopStudioPage() {
               onDragLeave={() => setDragOver(false)}
               onDrop={(e) => { e.preventDefault(); setDragOver(false); const f = e.dataTransfer.files?.[0]; if (f) void loadFile(f); }}
               className={`rx-stage relative min-h-0 flex-1 overflow-hidden ${view.checker ? 'rx-checker' : ''} ${dragOver ? 'ring-2 ring-inset ring-[#f97316]' : ''} ${view.zoom > 1 ? 'cursor-grab active:cursor-grabbing' : ''}`}>
-
               {!source ? (
                 <div className="absolute inset-0 grid place-items-center p-6">
                   <div className="relative w-full max-w-lg text-center">
                     <div className="pointer-events-none absolute left-1/2 top-1/2 -z-10 h-64 w-64 -translate-x-1/2 -translate-y-1/2">
-                      {[0, 1, 2].map((i) => <span key={i} className="rx-ring absolute inset-0 rounded-full border border-[#f97316]/25" style={{ animationDelay: `${i * 1.1}s` }} />)}
+                      {[0, 1, 2].map((i) => (
+                        <span key={i} className="rx-ring absolute inset-0 rounded-full border border-[#f97316]/25" style={{ animationDelay: `${i * 1.1}s` }} />
+                      ))}
                     </div>
                     <div className="mx-auto mb-5 flex items-center justify-center gap-3">
-                      <div className="grid h-16 w-16 place-items-center rounded-2xl border border-white/10 bg-gradient-to-br from-[#f97316]/20 to-[#c084fc]/20 text-[#fdba74]"><IcoFilm size={26} /></div>
-                      <div className="grid h-16 w-16 place-items-center rounded-2xl border border-white/10 bg-gradient-to-br from-[#22d3ee]/15 to-[#a3e635]/15 text-[#67e8f9]"><IcoImage size={26} /></div>
+                      <div className="grid h-16 w-16 place-items-center rounded-2xl border border-white/10 bg-gradient-to-br from-[#f97316]/20 to-[#c084fc]/20 text-[#fdba74]"><IFilm size={26} /></div>
+                      <div className="grid h-16 w-16 place-items-center rounded-2xl border border-white/10 bg-gradient-to-br from-[#22d3ee]/15 to-[#a3e635]/15 text-[#67e8f9]"><IImage size={26} /></div>
                     </div>
                     <h2 className="text-[19px] font-semibold tracking-tight">Drop a clip or a frame</h2>
                     <p className="mx-auto mt-2 max-w-md text-[12.5px] leading-relaxed text-[#8d7566]">
                       Defaults are tuned for speed: FSR in two fused GPU passes, no denoise, no grain,
-                      three decode lanes seeking ahead. Raise anything you like — the pipeline
-                      sheds optional passes before it ever touches resolution.
+                      three decode lanes seeking ahead. Raise anything you like — the pipeline sheds
+                      optional passes before it ever touches resolution.
                     </p>
                     <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
                       <button type="button" onClick={() => inputRef.current?.click()}
@@ -2585,34 +1909,31 @@ export default function DesktopStudioPage() {
                     </div>
                     {view.grid ? <div className="rx-grid pointer-events-none absolute inset-0 rounded-lg" /> : null}
                     <div className="pointer-events-none absolute inset-0 rounded-lg ring-1 ring-inset ring-white/15" />
-
                     {!holding && view.split > 2 && view.split < 98 ? (
                       <div onPointerDown={onSplitDown}
                         className="absolute inset-y-0 z-20 -ml-3 w-6 cursor-ew-resize touch-none"
                         style={{ left: `${view.split}%` }} role="separator" aria-label="Before / after divider">
                         <div className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-gradient-to-b from-[#f97316] via-[#e879f9] to-[#22d3ee]" />
-                        <div className="absolute left-1/2 top-1/2 grid h-7 w-7 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border border-white/25 bg-[#1a120d]/90 text-[#fdba74] shadow-lg backdrop-blur"><IcoSplit size={13} /></div>
+                        <div className="absolute left-1/2 top-1/2 grid h-7 w-7 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border border-white/25 bg-[#1a120d]/90 text-[#fdba74] shadow-lg backdrop-blur"><ISplit size={13} /></div>
                       </div>
                     ) : null}
-
                     <span className="pointer-events-none absolute left-2 top-2 rounded-md bg-black/60 px-2 py-0.5 font-mono text-[9.5px] tracking-wider text-[#c9b3a3] backdrop-blur">
                       SOURCE {source.width}×{source.height}
                     </span>
                     <span className="pointer-events-none absolute right-2 top-2 rounded-md bg-black/60 px-2 py-0.5 font-mono text-[9.5px] tracking-wider text-[#bef264] backdrop-blur">
-                      {outDims.w}×{outDims.h} · {params.doRestore ? activeEngine.name.toUpperCase() : 'BYPASS'}
+                      {outDims.w}×{outDims.h} · {params.doRestore ? active.name.toUpperCase() : 'BYPASS'}
                     </span>
-
                     {busy ? (
                       <>
                         <div className="rx-scan pointer-events-none absolute inset-0 rounded-lg" />
                         <div className="pointer-events-none absolute inset-x-0 bottom-0 rounded-b-lg bg-black/72 px-3 py-2 backdrop-blur">
                           <div className="mb-1.5 flex items-center justify-between font-mono text-[10px]">
                             <span className="uppercase tracking-widest text-[#fdba74]">
-                              {job.totalFrames ? `${job.stage} ${job.frames}/${job.totalFrames}` : job.stage}
+                              {job.total ? `${job.stage} ${job.frames}/${job.total}` : job.stage}
                             </span>
                             <span className="text-[#c9b3a3]">
                               {Math.round(job.progress)}% · {formatClock(job.elapsed)}
-                              {job.codecUsed ? ` · ${job.codecUsed.toUpperCase()}` : ''}
+                              {job.codec ? ` · ${job.codec.toUpperCase()}` : ''}
                             </span>
                           </div>
                           <div className="h-1 overflow-hidden rounded-full bg-white/10">
@@ -2624,7 +1945,6 @@ export default function DesktopStudioPage() {
                   </div>
                 </div>
               )}
-
               {source ? (
                 <button type="button"
                   onPointerDown={() => setHolding(true)} onPointerUp={() => setHolding(false)} onPointerLeave={() => setHolding(false)}
@@ -2638,22 +1958,22 @@ export default function DesktopStudioPage() {
               <div className="shrink-0 border-t border-white/[.06] bg-[#1a120d]/70 px-3 py-2.5">
                 <div className="mb-2 flex flex-wrap items-center gap-1.5">
                   <button type="button" onClick={() => stepFrame(-1)} aria-label="Previous frame"
-                    className="rounded-lg border border-white/10 bg-white/[.03] p-1.5 text-[#c9b3a3] transition hover:border-[#22d3ee]/40 hover:text-[#67e8f9]"><IcoStepBack size={13} /></button>
+                    className="rounded-lg border border-white/10 bg-white/[.03] p-1.5 text-[#c9b3a3] transition hover:border-[#22d3ee]/40 hover:text-[#67e8f9]"><IBack size={13} /></button>
                   <button type="button" onClick={togglePlay} disabled={busy} aria-label={playing ? 'Pause' : 'Play'}
                     className="grid h-8 w-8 place-items-center rounded-lg bg-gradient-to-r from-[#f97316] to-[#e879f9] text-black transition hover:brightness-110 disabled:opacity-40">
-                    {playing ? <IcoPause size={14} /> : <IcoPlay size={14} />}
+                    {playing ? <IPause size={14} /> : <IPlay size={14} />}
                   </button>
                   <button type="button" onClick={() => stepFrame(1)} aria-label="Next frame"
-                    className="rounded-lg border border-white/10 bg-white/[.03] p-1.5 text-[#c9b3a3] transition hover:border-[#22d3ee]/40 hover:text-[#67e8f9]"><IcoStepFwd size={13} /></button>
+                    className="rounded-lg border border-white/10 bg-white/[.03] p-1.5 text-[#c9b3a3] transition hover:border-[#22d3ee]/40 hover:text-[#67e8f9]"><IFwd size={13} /></button>
                   <span className="ml-2 font-mono text-[11px] tabular-nums text-[#f7ece4]">{formatTime(time)}</span>
                   <span className="font-mono text-[10px] text-[#6d5a4e]">/ {formatTime(duration)}</span>
                   <div className="ml-auto flex items-center gap-1.5">
                     <button type="button" onClick={() => { setTrimIn(clamp(time, 0, trimOut - 0.1)); sfx.tick(); }}
-                      className="flex items-center gap-1 rounded-lg border border-[#a3e635]/35 bg-[#a3e635]/[.08] px-2 py-1 text-[10px] font-medium text-[#bef264] transition hover:bg-[#a3e635]/16"><IcoIn size={11} /> In</button>
+                      className="flex items-center gap-1 rounded-lg border border-[#a3e635]/35 bg-[#a3e635]/[.08] px-2 py-1 text-[10px] font-medium text-[#bef264] transition hover:bg-[#a3e635]/16"><IIn size={11} /> In</button>
                     <button type="button" onClick={() => { setTrimOut(clamp(time, trimIn + 0.1, duration)); sfx.tick(); }}
-                      className="flex items-center gap-1 rounded-lg border border-[#fb7185]/35 bg-[#fb7185]/[.08] px-2 py-1 text-[10px] font-medium text-[#fda4af] transition hover:bg-[#fb7185]/16"><IcoOutPoint size={11} /> Out</button>
+                      className="flex items-center gap-1 rounded-lg border border-[#fb7185]/35 bg-[#fb7185]/[.08] px-2 py-1 text-[10px] font-medium text-[#fda4af] transition hover:bg-[#fb7185]/16"><IOutPt size={11} /> Out</button>
                     <button type="button" onClick={() => { setTrimIn(0); setTrimOut(duration); sfx.tick(); }}
-                      className="flex items-center gap-1 rounded-lg border border-white/10 bg-white/[.03] px-2 py-1 text-[10px] text-[#8d7566] transition hover:text-[#c9b3a3]"><IcoScissors size={11} /> Full</button>
+                      className="flex items-center gap-1 rounded-lg border border-white/10 bg-white/[.03] px-2 py-1 text-[10px] text-[#8d7566] transition hover:text-[#c9b3a3]"><ICut size={11} /> Full</button>
                     <span className="ml-1 rounded-md border border-[#c084fc]/30 bg-[#c084fc]/[.08] px-2 py-1 font-mono text-[10px] text-[#d8b4fe]">{totalFrames} frames</span>
                   </div>
                 </div>
@@ -2687,27 +2007,15 @@ export default function DesktopStudioPage() {
                 </div>
               </div>
             ) : (
-              <div className="rx-scroll flex h-[52px] shrink-0 items-center gap-1.5 overflow-x-auto border-t border-white/[.06] bg-[#1a120d]/60 px-3">
-                {STAGES.map((s) => {
-                  const active = busy && job.stage === s;
-                  const done = job.status === 'done' || (busy && STAGES.indexOf(job.stage as typeof STAGES[number]) > STAGES.indexOf(s));
-                  const skipped = s === 'shader' && !params.doRestore;
-                  return (
-                    <div key={s} className={`flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-[10px] uppercase tracking-wider transition ${
-                      active ? 'border-[#f97316]/60 bg-[#f97316]/15 text-[#fdba74]'
-                        : done && !skipped ? 'border-[#a3e635]/30 bg-[#a3e635]/[.07] text-[#bef264]'
-                          : skipped ? 'border-white/[.05] bg-white/[.01] text-[#5c4b41] line-through'
-                            : 'border-white/[.07] bg-white/[.02] text-[#6d5a4e]'}`}>
-                      <span className={`h-1.5 w-1.5 rounded-full ${active ? 'animate-pulse bg-[#f97316]' : done && !skipped ? 'bg-[#a3e635]' : 'bg-white/15'}`} />{s}
-                    </div>
-                  );
-                })}
-                <div className="ml-auto flex shrink-0 items-center gap-2 pl-3 font-mono text-[10px] text-[#6d5a4e]">
-                  {job.status === 'done' ? (
-                    <><span className="text-[#bef264]">{job.outW}×{job.outH}</span><span>·</span>
-                      <span>{formatBytes(job.outBytes)}</span><span>·</span><span>{formatClock(job.elapsed)}</span></>
-                  ) : <span>idle</span>}
-                </div>
+              <div className="flex h-[52px] shrink-0 items-center gap-2 border-t border-white/[.06] bg-[#1a120d]/60 px-3 font-mono text-[10px] text-[#6d5a4e]">
+                <span className="uppercase tracking-widest text-[#8d7566]">still pipeline</span>
+                <span className="h-3 w-px bg-white/10" />
+                <span>{stats.passes || 1} fused pass{stats.passes === 1 ? '' : 'es'}</span>
+                <span className="h-3 w-px bg-white/10" />
+                <span>{stats.accelerated ? 'GPU' : 'CPU'}</span>
+                <span className="ml-auto">
+                  {job.status === 'done' ? `${job.outW}×${job.outH} · ${formatBytes(job.bytes)} · ${formatClock(job.elapsed)}` : 'idle'}
+                </span>
               </div>
             )}
           </main>
@@ -2715,8 +2023,8 @@ export default function DesktopStudioPage() {
 
         {showRight ? (
           <aside className="rx-scroll flex w-full shrink-0 flex-col gap-3 overflow-y-auto border-l border-white/[.06] p-3 lg:w-[330px]">
-            <Panel title="Kernel" icon={<IcoLayers size={13} />}
-              right={<Chip tone={params.doRestore ? (pipeMode === 'gpu' ? 'lime' : 'amber') : 'neutral'}>{params.doRestore ? 'ACTIVE' : 'BYPASS'}</Chip>}>
+            <Panel title="Kernel" icon={<ILayers size={13} />}
+              right={<Chip tone={params.doRestore ? (stats.accelerated ? 'lime' : 'amber') : 'neutral'}>{params.doRestore ? 'ACTIVE' : 'BYPASS'}</Chip>}>
               <div className="space-y-3">
                 <div className="grid grid-cols-2 gap-1.5">
                   <button type="button" onClick={() => { patch({ doRestore: false }); sfx.select(); }}
@@ -2734,11 +2042,11 @@ export default function DesktopStudioPage() {
                     Restore
                   </button>
                 </div>
-                <Segmented label="Kernel · 1 2 3" value={params.shader} accent={activeEngine.accent}
+                <Segmented label="Kernel · 1 2 3" value={params.shader} accent={active.accent}
                   disabled={!params.doRestore}
                   options={SHADERS.map((s) => ({ v: s.id as ShaderId, l: s.id === 'fsr' ? 'FSR' : s.id === 'robidouxsharp' ? 'R.Sharp' : 'Robidoux' }))}
                   onChange={(v) => pickEngine(v)} />
-                <p className="text-[10px] leading-snug text-[#6d5a4e]">{activeEngine.detail}</p>
+                <p className="text-[10px] leading-snug text-[#6d5a4e]">{active.detail}</p>
                 <Slider label="Antiringing" value={params.antiring} min={0} max={100} unit="%" accent="#22d3ee"
                   disabled={!params.doRestore}
                   onChange={(v) => patch({ antiring: v })} onCommit={() => sfx.tick()}
@@ -2754,7 +2062,7 @@ export default function DesktopStudioPage() {
               </div>
             </Panel>
 
-            <Panel title="Quality mode" icon={<IcoBolt size={13} />}>
+            <Panel title="Quality mode" icon={<IBolt size={13} />}>
               <div className="space-y-2">
                 <Segmented value={params.qualityMode} accent="#22d3ee"
                   options={[
@@ -2762,16 +2070,16 @@ export default function DesktopStudioPage() {
                     { v: 'balanced' as QualityMode, l: 'Balanced' },
                     { v: 'performance' as QualityMode, l: 'Performance' },
                   ]}
-                  onChange={(v) => { patch({ qualityMode: v, ...modeSettings(v) }); sfx.tick(); }} />
+                  onChange={(v) => { patch({ qualityMode: v, ...MODE_PATCH[v] }); sfx.tick(); }} />
                 <p className="text-[10px] leading-snug text-[#6d5a4e]">
-                  Balanced is the fast default: FSR, no denoise, no grain, offline. Speed switches to
-                  live capture at 24 fps. Performance raises resolution and turns the full chain on.
+                  Balanced is the fast default: FSR, no denoise, no grain, offline. Speed switches to live
+                  capture at 24 fps. Performance raises resolution and turns the full chain on.
                 </p>
               </div>
             </Panel>
 
             {isVideo ? (
-              <Panel title="Video output" icon={<IcoFilm size={13} />}
+              <Panel title="Video output" icon={<IFilm size={13} />}
                 right={<Chip tone={params.exportMode === 'offline' ? 'lime' : 'amber'}>{params.exportMode === 'offline' ? 'EXACT' : 'LIVE'}</Chip>}>
                 <div className="space-y-3">
                   <Segmented label="Export path" value={params.exportMode} accent="#a3e635"
@@ -2791,33 +2099,24 @@ export default function DesktopStudioPage() {
                     options={[{ v: 12 as const, l: '12' }, { v: 24 as const, l: '24' }, { v: 30 as const, l: '30' }, { v: 48 as const, l: '48' }, { v: 60 as const, l: '60' }]}
                     onChange={(v) => { patch({ fps: v }); sfx.tick(); }} />
                   <Segmented label="Speed" value={params.speed} accent="#e879f9"
-                    options={[{ v: 0.25 as const, l: '.25×' }, { v: 0.5 as const, l: '.5×' }, { v: 1 as const, l: '1×' }, { v: 1.5 as const, l: '1.5×' }, { v: 2 as const, l: '2×' }, { v: 4 as const, l: '4×' }]}
+                    options={[{ v: 0.5 as const, l: '.5×' }, { v: 1 as const, l: '1×' }, { v: 1.5 as const, l: '1.5×' }, { v: 2 as const, l: '2×' }]}
                     onChange={(v) => { patch({ speed: v }); sfx.tick(); }} />
-                  <Segmented label="Rate control" value={params.rateMode} accent="#f97316"
-                    options={[{ v: 'bitrate' as RateMode, l: 'Bitrate' }, { v: 'target' as RateMode, l: 'Target size' }]}
-                    onChange={(v) => { patch({ rateMode: v }); sfx.tick(); }} />
-                  {params.rateMode === 'bitrate' ? (
-                    <Slider label="Bitrate" value={params.bitrate} min={0.5} max={60} step={0.5} unit=" Mb"
-                      accent="#f97316" onChange={(v) => patch({ bitrate: v })} onCommit={() => sfx.tick()}
-                      hint={`≈ ${formatBytes(estBytes)} for ${totalFrames} frames`} />
-                  ) : (
-                    <Slider label="Target size" value={params.targetMB} min={1} max={2000} step={1} unit=" MB"
-                      accent="#a3e635" onChange={(v) => patch({ targetMB: v })} onCommit={() => sfx.tick()}
-                      hint={`Derives ${(bps / 1e6).toFixed(2)} Mb/s from ${totalFrames} frames.`} />
-                  )}
+                  <Slider label="Bitrate" value={params.bitrate} min={0.5} max={60} step={0.5} unit=" Mb"
+                    accent="#f97316" onChange={(v) => patch({ bitrate: v })} onCommit={() => sfx.tick()}
+                    hint={`≈ ${formatBytes(estBytes)} for ${totalFrames} frames`} />
                   <div className="flex flex-wrap gap-1.5">
-                    <Toggle label="Audio (Opus)" on={params.audio} icon={<IcoSound size={12} />}
+                    <Toggle label="Audio (Opus)" on={params.audio} icon={<ISound size={12} />}
                       onClick={() => { patch({ audio: !params.audio }); sfx.tick(); }} />
-                    <Toggle label="Monitor" on={params.monitor} icon={<IcoWave size={12} />}
-                      onClick={() => { ensureAudioGraph(); patch({ monitor: !params.monitor }); sfx.tick(); }} />
-                    <Toggle label="Size warning" on={params.optimize} icon={<IcoBolt size={12} />}
+                    <Toggle label="Monitor" on={params.monitor} icon={<IWave size={12} />}
+                      onClick={() => { ensureAudio(); patch({ monitor: !params.monitor }); sfx.tick(); }} />
+                    <Toggle label="Size warning" on={params.optimize} icon={<IBolt size={12} />}
                       onClick={() => { patch({ optimize: !params.optimize }); sfx.tick(); }} />
                   </div>
                   <div className="rounded-lg border border-white/[.07] bg-white/[.02] p-2.5">
                     {[
                       ['Output', `${outDims.w}×${outDims.h} @ ${params.fps}`],
                       ['Frames', `${totalFrames} · ${(span / params.speed).toFixed(2)}s`],
-                      ['Kernel', params.doRestore ? activeEngine.name : 'bypass'],
+                      ['Kernel', params.doRestore ? active.name : 'bypass'],
                       ['Container', `WebM · ${params.codec.toUpperCase()}→${params.codec === 'av1' ? 'VP9' : 'AV1'}${params.audio ? ' + Opus' : ''}`],
                       ['Est. size', formatBytes(estBytes)],
                     ].map(([k, v]) => (
@@ -2836,13 +2135,13 @@ export default function DesktopStudioPage() {
               </Panel>
             ) : null}
 
-            <Panel title="Restoration chain" icon={<IcoWave size={13} />}
+            <Panel title="Restoration chain" icon={<IWave size={13} />}
               right={
                 <div className="flex gap-1">
                   <button type="button" onClick={randomize} aria-label="Randomise parameters"
-                    className="rounded p-1 text-[#8d7566] transition hover:text-[#c084fc]"><IcoDice size={13} /></button>
+                    className="rounded p-1 text-[#8d7566] transition hover:text-[#c084fc]"><IDice size={13} /></button>
                   <button type="button" onClick={resetParams} aria-label="Reset parameters"
-                    className="rounded p-1 text-[#8d7566] transition hover:text-[#f97316]"><IcoReset size={13} /></button>
+                    className="rounded p-1 text-[#8d7566] transition hover:text-[#f97316]"><IReset size={13} /></button>
                 </div>
               }>
               <div className="space-y-3.5">
@@ -2850,7 +2149,8 @@ export default function DesktopStudioPage() {
                   onChange={(v) => patch({ denoise: v })} onCommit={() => sfx.tick()}
                   hint="Adds a whole source-resolution pass. 0 keeps the default two-pass path." />
                 <Slider label="Deband" value={params.deband} min={0} max={100} accent="#c084fc"
-                  onChange={(v) => patch({ deband: v })} onCommit={() => sfx.tick()} hint="Gradient dither · fused into the resample pass, free" />
+                  onChange={(v) => patch({ deband: v })} onCommit={() => sfx.tick()}
+                  hint="Gradient dither · fused into the resample pass, free" />
                 <Slider label="Contrast" value={params.contrast} min={-50} max={50} accent="#f97316"
                   onChange={(v) => patch({ contrast: v })} onCommit={() => sfx.tick()} />
                 <Slider label="Saturation" value={params.saturation} min={-50} max={50} accent="#e879f9"
@@ -2867,34 +2167,34 @@ export default function DesktopStudioPage() {
             </Panel>
 
             {!isVideo ? (
-              <Panel title="Image export" icon={<IcoDownload size={13} />}>
+              <Panel title="Image export" icon={<IDown size={13} />}>
                 <div className="space-y-3">
                   <Segmented value={params.format} accent="#a3e635"
                     options={[{ v: 'png' as const, l: 'PNG' }, { v: 'jpeg' as const, l: 'JPEG' }, { v: 'webp' as const, l: 'WEBP' }]}
                     onChange={(v) => { patch({ format: v }); sfx.tick(); }} />
                   <Slider label="Quality" value={params.quality} min={40} max={100} accent="#a3e635"
                     onChange={(v) => patch({ quality: v })} onCommit={() => sfx.tick()} />
-                  <Toggle label="Size-gate to source" on={params.optimize}
-                    onClick={() => { patch({ optimize: !params.optimize }); sfx.tick(); }} icon={<IcoBolt size={12} />} />
+                  <Toggle label="Size-gate to source" on={params.optimize} icon={<IBolt size={12} />}
+                    onClick={() => { patch({ optimize: !params.optimize }); sfx.tick(); }} />
                 </div>
               </Panel>
             ) : null}
 
-            <Panel title="FFmpeg command" icon={<IcoCopy size={13} />}>
+            <Panel title="FFmpeg mirror" icon={<IKey size={13} />}>
               <div className="space-y-2">
                 <pre className="rx-scroll max-h-28 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-white/[.07] bg-[#0f0b09] p-2.5 font-mono text-[10px] leading-relaxed text-[#bef264]">{ffmpegCommand}</pre>
                 <button type="button" onClick={() => void copyChain()}
                   className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#a3e635]/35 bg-[#a3e635]/[.08] py-2 text-[11px] font-medium text-[#bef264] transition hover:bg-[#a3e635]/16">
-                  <IcoCopy size={12} /> Copy command
+                  <IKey size={12} /> Copy command
                 </button>
                 <p className="text-[10px] leading-snug text-[#6d5a4e]">
-                  Reference mirror for your own server or Tauri run. Studio never sends this anywhere —
+                  Reference for your own server or Tauri run. Studio never sends this anywhere —
                   the web compression service is untouched.
                 </p>
               </div>
             </Panel>
 
-            <Panel title="Run report" icon={<IcoSpark size={13} />}>
+            <Panel title="Run report" icon={<ISpark size={13} />}>
               {job.status === 'error' ? (
                 <p className="rounded-lg border border-[#fb7185]/35 bg-[#fb7185]/10 px-2.5 py-2 text-[11px] leading-snug text-[#fda4af]">{job.error}</p>
               ) : job.status === 'done' ? (
@@ -2902,15 +2202,15 @@ export default function DesktopStudioPage() {
                   {job.notice ? <p className="rounded-lg border border-[#fbbf24]/30 bg-[#fbbf24]/[.08] px-2.5 py-2 text-[10.5px] leading-snug text-[#fcd34d]">{job.notice}</p> : null}
                   {job.shaderUsed ? (
                     <div className="flex items-center gap-2 rounded-lg border border-[#c084fc]/35 bg-[#c084fc]/[.08] px-2.5 py-2">
-                      <IcoLayers size={13} />
+                      <ILayers size={13} />
                       <span className="text-[10.5px] font-medium text-[#d8b4fe]">
-                        {job.shaderUsed} · {job.shaderExact ? 'fused GPU passes' : 'CPU fallback'}
+                        {job.shaderUsed} · {job.exact ? 'fused GPU passes' : 'CPU fallback'}
                       </span>
                     </div>
                   ) : null}
-                  {job.kind === 'video' && job.pathUsed === 'offline' ? (
+                  {job.kind === 'video' && job.path === 'offline' ? (
                     <div className="flex items-center gap-2 rounded-lg border border-[#a3e635]/35 bg-[#a3e635]/[.08] px-2.5 py-2">
-                      <IcoClock size={13} />
+                      <IClock size={13} />
                       <span className="text-[10.5px] font-medium text-[#bef264]">Frame-exact · decode-verified</span>
                     </div>
                   ) : null}
@@ -2925,47 +2225,39 @@ export default function DesktopStudioPage() {
                     </div>
                   </div>
                   <div className="space-y-1.5 rounded-lg border border-white/[.07] bg-white/[.02] p-2.5">
-                    {[['Source', formatBytes(source?.file.size || 0)], ['Export', formatBytes(job.outBytes)]].map(([k, v]) => (
-                      <div key={k} className="flex justify-between text-[10.5px]"><span className="text-[#8d7566]">{k}</span><span className="font-mono text-[#c9b3a3]">{v}</span></div>
-                    ))}
+                    <div className="flex justify-between text-[10.5px]"><span className="text-[#8d7566]">Source</span><span className="font-mono text-[#c9b3a3]">{formatBytes(source?.file.size || 0)}</span></div>
+                    <div className="flex justify-between text-[10.5px]"><span className="text-[#8d7566]">Export</span><span className="font-mono text-[#c9b3a3]">{formatBytes(job.bytes)}</span></div>
                     <div className="h-px bg-white/[.07]" />
                     <div className="flex justify-between text-[10.5px]">
                       <span className="text-[#8d7566]">Delta</span>
                       <span className="font-mono font-semibold" style={{ color: delta <= 0 ? '#a3e635' : '#fbbf24' }}>{delta > 0 ? '+' : ''}{delta.toFixed(1)}%</span>
                     </div>
-                    <div className="flex justify-between text-[10.5px]">
-                      <span className="text-[#8d7566]">Codec</span>
-                      <span className="font-mono text-[#d8b4fe]">{job.kind === 'video' ? (job.mime || '').replace('video/webm;codecs=', '') : (job.mime || 'image')}</span>
-                    </div>
                     {job.kind === 'video' ? (
-                      <div className="flex justify-between text-[10.5px]">
-                        <span className="text-[#8d7566]">Render rate</span>
-                        <span className="font-mono text-[#c9b3a3]">{job.renderFps.toFixed(1)} fps</span>
-                      </div>
+                      <>
+                        <div className="flex justify-between text-[10.5px]"><span className="text-[#8d7566]">Codec</span><span className="font-mono text-[#d8b4fe]">{job.codec?.toUpperCase()}</span></div>
+                        <div className="flex justify-between text-[10.5px]"><span className="text-[#8d7566]">Render rate</span><span className="font-mono text-[#c9b3a3]">{job.renderFps.toFixed(1)} fps</span></div>
+                      </>
                     ) : null}
                   </div>
                   <button type="button" onClick={exportResult}
                     className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-gradient-to-r from-[#a3e635] to-[#22d3ee] py-2.5 text-[12px] font-semibold text-black transition hover:brightness-110">
-                    <IcoDownload size={13} /> Download {job.kind === 'video' ? 'WebM' : 'image'}
+                    <IDown size={13} /> Download {job.kind === 'video' ? 'WebM' : 'image'}
                   </button>
                 </div>
               ) : busy ? (
                 <div className="space-y-2">
                   <p className="font-mono text-[11px] uppercase tracking-widest text-[#fdba74]">
-                    {job.totalFrames ? `${job.stage} · ${job.frames}/${job.totalFrames}` : `${job.stage}…`}
+                    {job.total ? `${job.stage} · ${job.frames}/${job.total}` : `${job.stage}…`}
                   </p>
                   <div className="h-1.5 overflow-hidden rounded-full bg-white/[.07]">
                     <div className="h-full rounded-full bg-gradient-to-r from-[#f97316] to-[#e879f9] transition-[width] duration-300" style={{ width: `${job.progress}%` }} />
                   </div>
                   <p className="font-mono text-[10px] text-[#6d5a4e]">
-                    {formatClock(job.elapsed)} · {job.pathUsed === 'offline' ? `${job.renderFps.toFixed(1)} render fps` : `${job.frames} frames`} · esc to cancel
+                    {formatClock(job.elapsed)} · {job.renderFps.toFixed(1)} render fps · esc to cancel
                   </p>
-                  {job.pathUsed === 'offline' ? (
-                    <p className="text-[10px] leading-snug text-[#8d7566]">
-                      Lane {params.decodeLanes > 1 ? 'k+1 is' : 'is'} seeking while this frame renders.
-                      Slower than playback is expected and harmless.
-                    </p>
-                  ) : null}
+                  <p className="text-[10px] leading-snug text-[#8d7566]">
+                    Lane k+1 is seeking while this frame renders. Slower than playback is expected and harmless.
+                  </p>
                 </div>
               ) : (
                 <p className="text-[10.5px] leading-snug text-[#6d5a4e]">
@@ -2982,22 +2274,24 @@ export default function DesktopStudioPage() {
       <footer className="relative z-20 flex h-7 shrink-0 items-center gap-2.5 border-t border-white/[.08] bg-[#160f0b]/85 px-3 font-mono text-[10px] text-[#6d5a4e]">
         <span className={`flex items-center gap-1.5 ${busy ? 'text-[#fdba74]' : 'text-[#a3e635]'}`}>
           <span className={`h-1.5 w-1.5 rounded-full ${busy ? 'animate-pulse bg-[#f97316]' : 'bg-[#a3e635]'}`} />
-          {busy ? (job.pathUsed === 'offline' ? 'rendering' : 'capturing') : 'ready'}
+          {busy ? (job.path === 'offline' ? 'rendering' : 'capturing') : 'ready'}
         </span>
         <span className="h-3 w-px bg-white/10" />
         <span className="truncate">{source ? `${source.file.name} · ${formatBytes(source.file.size)}` : 'no media loaded'}</span>
         {source ? (
-          <><span className="hidden h-3 w-px bg-white/10 sm:block" />
-            <span className="hidden sm:inline">{source.width}×{source.height} → {outDims.w}×{outDims.h}</span></>
+          <>
+            <span className="hidden h-3 w-px bg-white/10 sm:block" />
+            <span className="hidden sm:inline">{source.width}×{source.height} → {outDims.w}×{outDims.h}</span>
+          </>
         ) : null}
         <span className="ml-auto hidden items-center gap-2.5 md:flex">
-          <span>{params.doRestore ? activeEngine.name : 'bypass'}</span>
+          <span>{params.doRestore ? active.name : 'bypass'}</span>
           <span className="h-3 w-px bg-white/10" />
-          <span>{pipeMode === 'gpu' ? `${pipeStats.passes}pass` : pipeMode}</span>
+          <span>{stats.passes} pass</span>
           <span className="h-3 w-px bg-white/10" />
           <span>{isVideo ? `${params.codec.toUpperCase()} ${params.fps}fps` : `${params.scale}×`}</span>
           <span className="h-3 w-px bg-white/10" />
-          <span>{isVideo ? `${(bps / 1e6).toFixed(1)} Mb/s` : `${params.format.toUpperCase()} q${params.quality}`}</span>
+          <span>{isVideo ? `${params.bitrate.toFixed(1)} Mb/s` : `${params.format.toUpperCase()} q${params.quality}`}</span>
         </span>
         <span className="h-3 w-px bg-white/10" />
         <span className="text-[#c9b3a3]">{clock}</span>
@@ -3016,8 +2310,9 @@ export default function DesktopStudioPage() {
         <div className="absolute inset-0 z-50 grid place-items-center bg-black/65 p-6 backdrop-blur-sm" onClick={() => setHelpOpen(false)}>
           <div className="rx-scroll max-h-full w-full max-w-md overflow-y-auto rounded-2xl border border-white/12 bg-[#1a120d] p-5" onClick={(e) => e.stopPropagation()}>
             <div className="mb-4 flex items-center gap-2">
-              <IcoKey size={16} /><h2 className="text-[15px] font-semibold">Studio shortcuts</h2>
-              <button type="button" onClick={() => setHelpOpen(false)} className="ml-auto rounded p-1 text-[#8d7566] hover:text-[#f7ece4]" aria-label="Close"><IcoClose size={14} /></button>
+              <IKey size={16} />
+              <h2 className="text-[15px] font-semibold">Studio shortcuts</h2>
+              <button type="button" onClick={() => setHelpOpen(false)} className="ml-auto rounded p-1 text-[#8d7566] hover:text-[#f7ece4]" aria-label="Close"><IClose size={14} /></button>
             </div>
             <div className="space-y-1.5">
               {[
@@ -3043,15 +2338,16 @@ export default function DesktopStudioPage() {
             <div className="mt-4 space-y-2">
               <div className="rounded-lg border border-[#22d3ee]/25 bg-[#22d3ee]/[.06] p-3">
                 <p className="text-[11px] leading-snug text-[#67e8f9]">
-                  <strong>Why it is fast now:</strong> the whole chain runs as fragment shaders inside a
-                  Worker — no <code className="font-mono">getImageData</code>, no JS pixel loops. Three
-                  video lanes seek in parallel, so lane k+1's seek latency is paid while lane k renders.
+                  <strong>Why it is fast:</strong> the whole chain runs as fragment shaders — no
+                  pixel readback, no JS loops. Three video lanes seek in parallel, so lane k+1's seek
+                  latency is paid while lane k renders.
                 </p>
               </div>
               <div className="rounded-lg border border-[#a3e635]/25 bg-[#a3e635]/[.06] p-3">
                 <p className="text-[11px] leading-snug text-[#bef264]">
-                  <strong>Web is untouched.</strong> Nothing in Studio calls the backend compression
-                  service. The FFmpeg command panel is a reference mirror for your own runs.
+                  <strong>Why offline is smooth:</strong> each frame is handed to VideoEncoder with
+                  timestamp <code className="font-mono">i / fps</code>, so render speed cannot affect
+                  playback timing.
                 </p>
               </div>
             </div>
@@ -3059,30 +2355,44 @@ export default function DesktopStudioPage() {
         </div>
       ) : null}
 
-      <input ref={inputRef} type="file" accept={ACCEPT} className="hidden"
+      <input ref={inputRef} type="file" className="hidden"
+        accept="video/*,image/*,.mp4,.webm,.mov,.mkv,.m4v,.avi,.png,.jpg,.jpeg,.webp,.avif,.gif,.bmp,.tif,.tiff"
         onChange={(e) => { const f = e.target.files?.[0]; if (f) void loadFile(f); e.target.value = ''; }} />
     </div>
   );
 }
 
 function StyleBlock() {
-  return (
-    <style>{`
-      .rx-root, .rx-root * { box-sizing: border-box; }
-      .rx-root { font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; overscroll-behavior: none; }
-      .rx-root :focus-visible { outline: 2px solid #f97316; outline-offset: 2px; border-radius: 6px; }
-      .rx-scroll { scrollbar-width: thin; scrollbar-color: #8a4f28 #150f0b; }
-      .rx-scroll::-webkit-scrollbar { width: 10px; height: 10px; }
-      .rx-scroll::-webkit-scrollbar-track { background: #150f0b; border-radius: 9px; }
-      .rx-scroll::-webkit-scrollbar-thumb { background: linear-gradient(180deg,#8a4f28,#6b3f6d); border-radius: 9px; border: 2px solid #150f0b; }
-      .rx-scroll::-webkit-scrollbar-thumb:hover { background: linear-gradient(180deg,#f97316,#c084fc); }
-      .rx-scroll::-webkit-scrollbar-corner { background: #150f0b; }
-      .rx-range { -webkit-appearance: none; appearance: none; width: 100%; height: 18px; background: transparent; cursor: pointer; display: block; }
-      .rx-range:disabled { cursor: not-allowed; }
-      .rx-range::-webkit-slider-runnable-track { height: 4px; border-radius: 999px; background: linear-gradient(90deg, var(--accent) 0%, var(--accent) var(--pct), rgba(255,255,255,.09) var(--pct), rgba(255,255,255,.09) 100%); }
-      .rx-range::-moz-range-track { height: 4px; border-radius: 999px; background: linear-gradient(90deg, var(--accent) 0%, var(--accent) var(--pct), rgba(255,255,255,.09) var(--pct), rgba(255,255,255,.09) 100%); }
-      .rx-range::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 13px; height: 13px; margin-top: -4.5px; border-radius: 50%; background: #f7ece4; border: 2px solid var(--accent); box-shadow: 0 0 0 3px rgba(0,0,0,.35), 0 0 10px var(--accent); transition: transform .12s ease; }
-      .rx-range::-moz-range-thumb { width: 13px; height: 13px; border-radius: 50%; background: #f7ece4; border: 2px solid var(--accent); box-shadow: 0 0 0 3px rgba(0,0,0,.35), 0 0 10px var(--accent); }
-      .rx-range:hover::-webkit-slider-thumb { transform: scale(1.18); }
-      .rx-range:active::-webkit-slider-thumb { transform: scale(1.05); }
-      .rx-checker { background-color: #100c09; background-image: linear-gradient(45deg, rgba(255,25
+  const css = `
+.rx-root, .rx-root * { box-sizing: border-box; }
+.rx-root { font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; overscroll-behavior: none; }
+.rx-root :focus-visible { outline: 2px solid #f97316; outline-offset: 2px; border-radius: 6px; }
+.rx-scroll { scrollbar-width: thin; scrollbar-color: #8a4f28 #150f0b; }
+.rx-scroll::-webkit-scrollbar { width: 10px; height: 10px; }
+.rx-scroll::-webkit-scrollbar-track { background: #150f0b; border-radius: 9px; }
+.rx-scroll::-webkit-scrollbar-thumb { background: linear-gradient(180deg,#8a4f28,#6b3f6d); border-radius: 9px; border: 2px solid #150f0b; }
+.rx-scroll::-webkit-scrollbar-thumb:hover { background: linear-gradient(180deg,#f97316,#c084fc); }
+.rx-scroll::-webkit-scrollbar-corner { background: #150f0b; }
+.rx-range { -webkit-appearance: none; appearance: none; width: 100%; height: 18px; background: transparent; cursor: pointer; display: block; }
+.rx-range:disabled { cursor: not-allowed; }
+.rx-range::-webkit-slider-runnable-track { height: 4px; border-radius: 999px; background: linear-gradient(90deg, var(--accent) 0%, var(--accent) var(--pct), rgba(255,255,255,.09) var(--pct), rgba(255,255,255,.09) 100%); }
+.rx-range::-moz-range-track { height: 4px; border-radius: 999px; background: linear-gradient(90deg, var(--accent) 0%, var(--accent) var(--pct), rgba(255,255,255,.09) var(--pct), rgba(255,255,255,.09) 100%); }
+.rx-range::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 13px; height: 13px; margin-top: -4.5px; border-radius: 50%; background: #f7ece4; border: 2px solid var(--accent); box-shadow: 0 0 0 3px rgba(0,0,0,.35), 0 0 10px var(--accent); transition: transform .12s ease; }
+.rx-range::-moz-range-thumb { width: 13px; height: 13px; border-radius: 50%; background: #f7ece4; border: 2px solid var(--accent); box-shadow: 0 0 0 3px rgba(0,0,0,.35), 0 0 10px var(--accent); }
+.rx-range:hover::-webkit-slider-thumb { transform: scale(1.18); }
+.rx-range:active::-webkit-slider-thumb { transform: scale(1.05); }
+.rx-checker { background-color: #100c09; background-image: linear-gradient(45deg, rgba(255,255,255,.028) 25%, transparent 25%), linear-gradient(-45deg, rgba(255,255,255,.028) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, rgba(255,255,255,.028) 75%), linear-gradient(-45deg, transparent 75%, rgba(255,255,255,.028) 75%); background-size: 22px 22px; background-position: 0 0, 0 11px, 11px -11px, -11px 0; }
+.rx-stage { background-color: #100c09; }
+.rx-timeline { box-shadow: inset 0 1px 0 rgba(255,225,200,.05); }
+.rx-grid { background-image: linear-gradient(rgba(249,115,22,.22) 1px, transparent 1px), linear-gradient(90deg, rgba(249,115,22,.22) 1px, transparent 1px), linear-gradient(rgba(192,132,252,.14) 1px, transparent 1px), linear-gradient(90deg, rgba(192,132,252,.14) 1px, transparent 1px); background-size: 25% 25%, 25% 25%, 5% 5%, 5% 5%; }
+.rx-scan::after { content: ''; position: absolute; inset: 0; height: 34%; background: linear-gradient(180deg, transparent 0%, rgba(249,115,22,.30) 48%, rgba(232,121,249,.22) 52%, transparent 100%); animation: rx-sweep 1.5s cubic-bezier(.45,0,.55,1) infinite; }
+@keyframes rx-sweep { 0% { transform: translateY(-40%); opacity: 0; } 18% { opacity: 1; } 82% { opacity: 1; } 100% { transform: translateY(300%); opacity: 0; } }
+.rx-ring { animation: rx-pulse 3.3s ease-out infinite; }
+@keyframes rx-pulse { 0% { transform: scale(.55); opacity: 0; } 22% { opacity: .85; } 100% { transform: scale(1.5); opacity: 0; } }
+.rx-toast { animation: rx-rise .26s cubic-bezier(.2,.9,.3,1); }
+@keyframes rx-rise { from { transform: translateY(9px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+.rx-grain { opacity: .045; mix-blend-mode: overlay; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"); }
+@media (prefers-reduced-motion: reduce) { .rx-ring, .rx-scan::after, .rx-toast { animation: none !important; } .rx-root * { transition-duration: .01ms !important; } }
+`;
+  return <style>{css}</style>;
+}

@@ -1,35 +1,22 @@
 'use client';
 
 /* ══════════════════════════════════════════════════════════════════════════
-   ReaganXS Studio — parallel frame engine.
+   ReaganXS Studio — rendering engine.
 
-   Three independent sources of speed, in order of impact:
+   The whole restoration chain runs as fragment shaders: denoise at source
+   resolution, resample + deband + grade fused into one pass, then sharpen +
+   grain fused into a second. No getImageData, no JS pixel loops, no per-frame
+   allocation on the GPU path. 1–3 draw calls depending on enabled passes.
 
-   1. FUSED GPU CHAIN. Denoise, resample, deband, grade, sharpen and grain all
-      run as fragment shaders. No getImageData, no putImageData, no CPU pixel
-      loops, no per-frame allocation. 1–3 draw calls per frame depending on
-      which passes are enabled.
-
-   2. DECODE POOL. Seeking is the dominant per-frame cost. N video elements
-      share one object URL and seek round-robin, so element k+1 is already
-      seeking while element k's frame is on the GPU. This is the parallelism
-      that actually moves the needle.
-
-   3. BAND WORKERS (CPU fallback only). When WebGL2 is absent the JS chain is
-      genuinely serial, so it is split into horizontal bands with a one-row
-      halo — bands rather than quadrants because a separable blur only needs
-      row overlap, which keeps the halo cost minimal.
-
-   An adaptive governor measures real ms/frame and sheds optional passes before
-   it ever sheds resolution.
+   Kernels: EWA-RobidouxSharp, EWA-Robidoux, FSR 1.0 (EASU → RCAS).
+   A buffer-reused CPU chain covers devices without WebGL2.
    ══════════════════════════════════════════════════════════════════════════ */
 
-export type KernelId = 'robidouxsharp' | 'robidoux' | 'fsr';
-export type EngineMode = 'gpu' | 'bands' | 'main';
+export type ShaderId = 'robidouxsharp' | 'robidoux' | 'fsr';
 
 export type ChainParams = {
-  kernel: KernelId;
-  restore: boolean;
+  shader: ShaderId;
+  doRestore: boolean;
   antiring: number;
   denoise: number;
   deband: number;
@@ -39,45 +26,46 @@ export type ChainParams = {
   grain: number;
 };
 
-/** Tuned for speed on first load. Every value is still user-overridable. */
-export const FAST_DEFAULTS = {
-  kernel: 'fsr' as KernelId,
-  restore: true,
-  antiring: 70,
-  denoise: 0,      // skips a whole source-resolution pass
-  deband: 8,
-  contrast: 2,
-  saturation: 2,
-  sharpen: 18,
-  grain: 0,        // skips the grain loop
-  resolution: 720 as const,
-  fps: 30 as const,
-  bitrate: 6,
-  maxSide: 1920,
-  decodeLanes: 3,
-  bandLanes: 4,
-  exportMode: 'offline' as const,
-};
+export const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
+export const even = (n: number) => Math.max(2, Math.round(n / 2) * 2);
 
-export type EngineStats = {
-  mode: EngineMode;
-  lanes: number;
-  decodeLanes: number;
-  msPerFrame: number;
-  gpuMs: number;
-  decodeMs: number;
-  passes: number;
-  frames: number;
-};
+export function formatBytes(n: number): string {
+  if (!n || n <= 0) return '0 B';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 ** 2) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 ** 3) return `${(n / 1024 ** 2).toFixed(2)} MB`;
+  return `${(n / 1024 ** 3).toFixed(2)} GB`;
+}
 
-/* ══ GLSL ═══════════════════════════════════════════════════════════════════ */
+export function formatClock(ms: number): string {
+  const s = Math.floor(ms / 1000);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const ss = s % 60;
+  return h > 0
+    ? `${h}:${String(m).padStart(2, '0')}:${String(ss).padStart(2, '0')}`
+    : `${String(m).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+}
+
+export function formatTime(sec: number): string {
+  if (!isFinite(sec) || sec < 0) sec = 0;
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  const cs = Math.floor((sec % 1) * 100);
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
+}
+
+/* ── GLSL ────────────────────────────────────────────────────────────────── */
 
 const VERT = `#version 300 es
 in vec2 aPos;
 out vec2 vUv;
-void main(){ vUv = aPos * 0.5 + 0.5; gl_Position = vec4(aPos, 0.0, 1.0); }`;
+void main(){
+  vUv = aPos * 0.5 + 0.5;
+  gl_Position = vec4(aPos, 0.0, 1.0);
+}`;
 
-const COMMON = `#version 300 es
+const HEAD = `#version 300 es
 precision highp float;
 in vec2 vUv;
 out vec4 fragColor;
@@ -125,21 +113,24 @@ vec3 addGrain(vec3 c){
   if (uGrain <= 0.0) return c;
   return c + hash1(uvec2(gl_FragCoord.yx) + uvec2(7717u), uSeed) * (uGrain * 18.0 / 255.0);
 }
-`;
-
-const KEYS_FN = `
 float keys(float x, float B, float C){
   float ax = abs(x);
   if (ax < 1.0)
-    return ((12.0-9.0*B-6.0*C)*ax*ax*ax + (-18.0+12.0*B+6.0*C)*ax*ax + (6.0-2.0*B)) / 6.0;
+    return ((12.0 - 9.0*B - 6.0*C)*ax*ax*ax + (-18.0 + 12.0*B + 6.0*C)*ax*ax + (6.0 - 2.0*B)) / 6.0;
   if (ax < 2.0)
-    return ((-B-6.0*C)*ax*ax*ax + (6.0*B+30.0*C)*ax*ax + (-12.0*B-48.0*C)*ax + (8.0*B+24.0*C)) / 6.0;
+    return ((-B - 6.0*C)*ax*ax*ax + (6.0*B + 30.0*C)*ax*ax + (-12.0*B - 48.0*C)*ax + (8.0*B + 24.0*C)) / 6.0;
   return 0.0;
+}
+float lanczos2(float x){
+  float ax = abs(x);
+  if (ax < 1e-5) return 1.0;
+  if (ax >= 2.0) return 0.0;
+  float px = 3.141592653589793 * ax;
+  return (sin(px) * sin(px * 0.5)) / (px * px * 0.5);
 }
 `;
 
-/** Pass 0 — edge-preserving denoise at SOURCE resolution (cheap). */
-const DENOISE_BODY = `
+const DENOISE = `
 void main(){
   ivec2 p = ivec2(vUv * uSrc);
   vec3 c = tap(p);
@@ -148,10 +139,11 @@ void main(){
   fragColor = vec4(clamp(mix(c, b, a), 0.0, 1.0), 1.0);
 }`;
 
-function ewaBody(sharp: boolean) {
-  const w = sharp ? 'keys(dist, 0.26201440201440205, 0.36899279899279900)'
+function ewaBody(sharp: boolean): string {
+  const w = sharp
+    ? 'keys(dist, 0.26201440201440205, 0.36899279899279900)'
     : 'keys(dist, 0.37821575509399867, 0.31089212245300069)';
-  return KEYS_FN + `
+  return `
 void main(){
   vec2 scale = uSrc / uDst;
   float r = max(max(scale.x, scale.y), 1.0);
@@ -180,14 +172,7 @@ void main(){
 }`;
 }
 
-const EASU_BODY = `
-float lanczos2(float x){
-  float ax = abs(x);
-  if (ax < 1e-5) return 1.0;
-  if (ax >= 2.0) return 0.0;
-  float px = 3.141592653589793 * ax;
-  return (sin(px) * sin(px * 0.5)) / (px * px * 0.5);
-}
+const EASU = `
 void main(){
   vec2 scale = uSrc / uDst;
   vec2 pos = vUv * uSrc - 0.5;
@@ -221,8 +206,7 @@ void main(){
   fragColor = vec4(clamp(grade(c), 0.0, 1.0), 1.0);
 }`;
 
-/** Pass 2 — RCAS sharpen + grain, fused. Used by the FSR kernel. */
-const RCAS_BODY = `
+const RCAS = `
 void main(){
   ivec2 s = ivec2(vUv * uSrc);
   vec3 b = tap(s + ivec2(0,-1));
@@ -247,61 +231,154 @@ void main(){
   fragColor = vec4(clamp(addGrain(outC), 0.0, 1.0), 1.0);
 }`;
 
-/** Pass 2 — halo-clamped unsharp + grain, fused. Used by the EWA kernels. */
-const UNSHARP_BODY = `
+const UNSHARP = `
 void main(){
   ivec2 p = ivec2(vUv * uSrc);
   vec3 c = tap(p);
   if (uSharp > 0.0){
     vec3 b = box3(p);
-    vec3 delta = clamp((c - b) * (uSharp * 1.75), vec3(-36.0/255.0), vec3(36.0/255.0));
-    c += delta;
+    c += clamp((c - b) * (uSharp * 1.75), vec3(-36.0/255.0), vec3(36.0/255.0));
   }
   fragColor = vec4(clamp(addGrain(c), 0.0, 1.0), 1.0);
 }`;
 
-/** Plain resample when restoration is bypassed. */
-const COPY_BODY = `
+const COPY = `
 void main(){
-  vec2 scale = uSrc / uDst;
   vec2 pos = vUv * uSrc - 0.5;
   ivec2 b = ivec2(floor(pos));
   vec2 f = pos - vec2(b);
-  vec3 c00 = tap(b), c10 = tap(b + ivec2(1,0));
-  vec3 c01 = tap(b + ivec2(0,1)), c11 = tap(b + ivec2(1,1));
-  vec3 c = mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
+  vec3 c = mix(mix(tap(b), tap(b + ivec2(1,0)), f.x),
+               mix(tap(b + ivec2(0,1)), tap(b + ivec2(1,1)), f.x), f.y);
   fragColor = vec4(clamp(grade(c), 0.0, 1.0), 1.0);
 }`;
 
-/* ══ GPU runtime ════════════════════════════════════════════════════════════ */
+const UNI = ['uTex', 'uSrc', 'uDst', 'uSharp', 'uRing', 'uDenoise', 'uDeband', 'uContrast', 'uSat', 'uGrain', 'uSeed'];
 
-type Uni = Record<string, WebGLUniformLocation | null>;
-type Prog = { program: WebGLProgram; u: Uni };
+type Prog = { program: WebGLProgram; u: Record<string, WebGLUniformLocation | null> };
 
-const UNI_NAMES = [
-  'uTex', 'uSrc', 'uDst', 'uSharp', 'uRing',
-  'uDenoise', 'uDeband', 'uContrast', 'uSat', 'uGrain', 'uSeed',
-];
+/* ── CPU fallback chain ──────────────────────────────────────────────────── */
 
-class GpuChain {
+type Scratch = { tmp: Uint8ClampedArray; out: Uint8ClampedArray; n: number };
+let cpuScratch: Scratch | null = null;
+
+function scratchFor(n: number): Scratch {
+  if (cpuScratch && cpuScratch.n === n) return cpuScratch;
+  cpuScratch = { tmp: new Uint8ClampedArray(n), out: new Uint8ClampedArray(n), n };
+  return cpuScratch;
+}
+
+function blurInto(src: Uint8ClampedArray, s: Scratch, w: number, h: number) {
+  const { tmp, out } = s;
+  const stride = w * 4;
+  const lastX = (w - 1) * 4;
+  const lastY = (h - 1) * stride;
+  for (let y = 0; y < h; y++) {
+    const row = y * stride;
+    for (let c = 0; c < 3; c++) {
+      let sum = src[row + c] * 2 + src[row + (w > 1 ? 4 : 0) + c];
+      for (let x = 0; x < w; x++) {
+        tmp[row + x * 4 + c] = sum / 3;
+        const xa = x > 0 ? (x - 1) * 4 : 0;
+        const xb = x + 2 < w ? (x + 2) * 4 : lastX;
+        sum += src[row + xb + c] - src[row + xa + c];
+      }
+    }
+  }
+  for (let x = 0; x < w; x++) {
+    const col = x * 4;
+    for (let c = 0; c < 3; c++) {
+      let sum = tmp[col + c] * 2 + tmp[(h > 1 ? stride : 0) + col + c];
+      for (let y = 0; y < h; y++) {
+        out[y * stride + col + c] = sum / 3;
+        const ya = y > 0 ? (y - 1) * stride : 0;
+        const yb = y + 2 < h ? (y + 2) * stride : lastY;
+        sum += tmp[yb + col + c] - tmp[ya + col + c];
+      }
+    }
+  }
+}
+
+export function hashNoise(i: number): number {
+  let x = (i ^ 0x9e3779b9) >>> 0;
+  x = Math.imul(x ^ (x >>> 15), 0x85ebca6b) >>> 0;
+  x = Math.imul(x ^ (x >>> 13), 0xc2b2ae35) >>> 0;
+  return (((x ^ (x >>> 16)) >>> 0) / 4294967295) - 0.5;
+}
+
+function cpuChain(img: ImageData, p: ChainParams, seed: number) {
+  const w = img.width, h = img.height, d = img.data, n = d.length;
+  const s = scratchFor(n);
+  const dn = p.denoise / 100, db = p.deband / 100, sh = p.sharpen / 100, gr = p.grain / 100;
+  const ct = 1 + p.contrast / 100, sat = 1 + p.saturation / 100;
+  const doGrade = p.contrast !== 0 || p.saturation !== 0;
+
+  if (dn > 0) {
+    blurInto(d, s, w, h);
+    const b = s.out;
+    for (let i = 0; i < n; i += 4) {
+      for (let c = 0; c < 3; c++) {
+        const v = d[i + c], bv = b[i + c];
+        d[i + c] = v + (bv - v) * (dn * Math.max(0, 1 - Math.abs(v - bv) / 26));
+      }
+    }
+  }
+  if (db > 0 || doGrade) {
+    const amp = db * 2.6;
+    for (let i = 0, px = 0; i < n; i += 4, px++) {
+      let r = d[i], g = d[i + 1], bl = d[i + 2];
+      if (db > 0) { const nd = hashNoise(px + seed) * amp; r += nd; g += nd; bl += nd; }
+      if (doGrade) {
+        r = (r - 128) * ct + 128; g = (g - 128) * ct + 128; bl = (bl - 128) * ct + 128;
+        const l = 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+        r = l + (r - l) * sat; g = l + (g - l) * sat; bl = l + (bl - l) * sat;
+      }
+      d[i] = r; d[i + 1] = g; d[i + 2] = bl;
+    }
+  }
+  if (sh > 0) {
+    blurInto(d, s, w, h);
+    const b = s.out, amt = sh * 1.75;
+    for (let i = 0; i < n; i += 4) {
+      for (let c = 0; c < 3; c++) {
+        const v = d[i + c];
+        const delta = (v - b[i + c]) * amt;
+        d[i + c] = v + (delta > 36 ? 36 : delta < -36 ? -36 : delta);
+      }
+    }
+  }
+  if (gr > 0) {
+    const amp = gr * 18;
+    for (let i = 0, px = 0; i < n; i += 4, px++) {
+      const ng = hashNoise(px * 3 + 7717 + seed) * amp;
+      d[i] += ng; d[i + 1] += ng; d[i + 2] += ng;
+    }
+  }
+  return img;
+}
+
+/* ── engine ──────────────────────────────────────────────────────────────── */
+
+export class StudioEngine {
   private gl: WebGL2RenderingContext | null = null;
-  private canvas: HTMLCanvasElement | OffscreenCanvas | null = null;
+  private surface: HTMLCanvasElement | null = null;
   private vao: WebGLVertexArrayObject | null = null;
   private progs = new Map<string, Prog>();
   private texA: WebGLTexture | null = null;
-  private texB: WebGLTexture | null = null;
   private fboA: WebGLFramebuffer | null = null;
-  private fboB: WebGLFramebuffer | null = null;
   private wA = 0; private hA = 0;
+  private texB: WebGLTexture | null = null;
+  private fboB: WebGLFramebuffer | null = null;
   private wB = 0; private hB = 0;
+  private work: HTMLCanvasElement | null = null;
+  private workCtx: CanvasRenderingContext2D | null = null;
   private lost = false;
   passes = 0;
 
-  get available() { return !this.lost && this.init(); }
+  get accelerated(): boolean { return this.init(); }
 
   private init(): boolean {
-    if (this.gl && this.canvas) return true;
     if (this.lost || typeof document === 'undefined') return false;
+    if (this.gl && this.surface) return true;
     const c = document.createElement('canvas');
     const gl = c.getContext('webgl2', {
       alpha: false, antialias: false, depth: false, stencil: false,
@@ -311,9 +388,9 @@ class GpuChain {
     if (!gl) { this.lost = true; return false; }
     c.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
-      this.lost = true; this.gl = null; this.canvas = null;
+      this.lost = true; this.gl = null; this.surface = null;
       this.progs.clear();
-      this.texA = this.texB = null; this.fboA = this.fboB = null;
+      this.texA = this.fboA = this.texB = this.fboB = null;
       this.wA = this.hA = this.wB = this.hB = 0;
     });
     const buf = gl.createBuffer();
@@ -325,7 +402,7 @@ class GpuChain {
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.BLEND);
-    this.gl = gl; this.canvas = c; this.vao = vao;
+    this.gl = gl; this.surface = c; this.vao = vao;
     return true;
   }
 
@@ -338,13 +415,13 @@ class GpuChain {
       if (!s) return null;
       gl.shaderSource(s, src); gl.compileShader(s);
       if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
-        console.warn('[engine] compile', key, gl.getShaderInfoLog(s));
+        console.warn('[studio] compile', key, gl.getShaderInfoLog(s));
         gl.deleteShader(s); return null;
       }
       return s;
     };
     const vs = mk(gl.VERTEX_SHADER, VERT);
-    const fs = mk(gl.FRAGMENT_SHADER, COMMON + body);
+    const fs = mk(gl.FRAGMENT_SHADER, HEAD + body);
     if (!vs || !fs) return null;
     const program = gl.createProgram();
     if (!program) return null;
@@ -353,62 +430,41 @@ class GpuChain {
     gl.linkProgram(program);
     gl.deleteShader(vs); gl.deleteShader(fs);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-      console.warn('[engine] link', key, gl.getProgramInfoLog(program));
+      console.warn('[studio] link', key, gl.getProgramInfoLog(program));
       gl.deleteProgram(program); return null;
     }
-    const u: Uni = {};
-    for (const n of UNI_NAMES) u[n] = gl.getUniformLocation(program, n);
+    const u: Record<string, WebGLUniformLocation | null> = {};
+    for (const n of UNI) u[n] = gl.getUniformLocation(program, n);
     const p = { program, u };
     this.progs.set(key, p);
     return p;
   }
 
-  private alloc(tex: WebGLTexture | null, fbo: WebGLFramebuffer | null, w: number, h: number) {
+  private target(which: 'A' | 'B', w: number, h: number) {
     const gl = this.gl!;
-    const t = tex ?? gl.createTexture();
-    const f = fbo ?? gl.createFramebuffer();
-    if (!t || !f) return null;
-    gl.bindTexture(gl.TEXTURE_2D, t);
+    const cur = which === 'A'
+      ? { t: this.texA, f: this.fboA, w: this.wA, h: this.hA }
+      : { t: this.texB, f: this.fboB, w: this.wB, h: this.hB };
+    if (cur.t && cur.f && cur.w === w && cur.h === h) return { tex: cur.t, fbo: cur.f };
+    if (cur.t) gl.deleteTexture(cur.t);
+    if (cur.f) gl.deleteFramebuffer(cur.f);
+    const tex = gl.createTexture();
+    const fbo = gl.createFramebuffer();
+    if (!tex || !fbo) return null;
+    gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, f);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
     const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    return ok ? { tex: t, fbo: f } : null;
-  }
-
-  private ensureA(w: number, h: number) {
-    if (this.texA && this.fboA && this.wA === w && this.hA === h) return true;
-    const r = this.alloc(this.texA, this.fboA, w, h);
-    if (!r) return false;
-    this.texA = r.tex; this.fboA = r.fbo; this.wA = w; this.hA = h;
-    return true;
-  }
-  private ensureB(w: number, h: number) {
-    if (this.texB && this.fboB && this.wB === w && this.hB === h) return true;
-    const r = this.alloc(this.texB, this.fboB, w, h);
-    if (!r) return false;
-    this.texB = r.tex; this.fboB = r.fbo; this.wB = w; this.hB = h;
-    return true;
-  }
-
-  private upload(src: TexImageSource, w: number, h: number) {
-    const gl = this.gl!;
-    const t = gl.createTexture();
-    if (!t) return null;
-    gl.bindTexture(gl.TEXTURE_2D, t);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 1);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, src);
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
-    return t;
+    if (!ok) { gl.deleteTexture(tex); gl.deleteFramebuffer(fbo); return null; }
+    if (which === 'A') { this.texA = tex; this.fboA = fbo; this.wA = w; this.hA = h; }
+    else { this.texB = tex; this.fboB = fbo; this.wB = w; this.hB = h; }
+    return { tex, fbo };
   }
 
   private draw(
@@ -425,8 +481,8 @@ class GpuChain {
     gl.uniform1i(p.u.uTex, 0);
     gl.uniform2f(p.u.uSrc, sw, sh);
     gl.uniform2f(p.u.uDst, dw, dh);
-    gl.uniform1f(p.u.uSharp, cp.sharpen / 100);
-    gl.uniform1f(p.u.uRing, cp.antiring / 100);
+    gl.uniform1f(p.u.uSharp, clamp(cp.sharpen / 100, 0, 1));
+    gl.uniform1f(p.u.uRing, clamp(cp.antiring / 100, 0, 1));
     gl.uniform1f(p.u.uDenoise, cp.denoise / 100);
     gl.uniform1f(p.u.uDeband, cp.deband / 100);
     gl.uniform1f(p.u.uContrast, 1 + cp.contrast / 100);
@@ -436,485 +492,426 @@ class GpuChain {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
-  /** Returns the GL canvas holding the finished frame. Valid until next call. */
-  run(
+  private gpuRun(
     src: TexImageSource, sw: number, sh: number, dw: number, dh: number,
     cp: ChainParams, seed: number
   ): HTMLCanvasElement | null {
-    if (!this.init()) return null;
     const gl = this.gl!;
-    const canvas = this.canvas as HTMLCanvasElement;
-    if (canvas.width !== dw) canvas.width = dw;
-    if (canvas.height !== dh) canvas.height = dh;
+    const surface = this.surface!;
+    if (surface.width !== dw) surface.width = dw;
+    if (surface.height !== dh) surface.height = dh;
 
-    let head = this.upload(src, sw, sh);
-    if (!head) return null;
-    let headW = sw, headH = sh;
+    const up = gl.createTexture();
+    if (!up) return null;
+    gl.bindTexture(gl.TEXTURE_2D, up);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, sw, sh, 0, gl.RGBA, gl.UNSIGNED_BYTE, src);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+
+    let head: WebGLTexture = up;
+    let hw = sw, hh = sh;
     this.passes = 0;
 
-    // Pass 0 — denoise at source resolution, only when asked for.
-    if (cp.restore && cp.denoise > 0 && this.ensureA(sw, sh)) {
-      const p = this.prog('denoise', DENOISE_BODY);
-      if (p) {
-        this.draw(p, head, sw, sh, sw, sh, this.fboA, cp, seed);
-        gl.deleteTexture(head);
-        head = this.texA;
+    if (cp.doRestore && cp.denoise > 0) {
+      const t = this.target('A', sw, sh);
+      const p = this.prog('denoise', DENOISE);
+      if (t && p) {
+        this.draw(p, head, sw, sh, sw, sh, t.fbo, cp, seed);
+        gl.deleteTexture(up);
+        head = t.tex; hw = sw; hh = sh;
         this.passes++;
       }
     }
 
-    // Pass 1 — resample + deband + grade, fused.
-    const kernelKey = !cp.restore ? 'copy'
-      : cp.kernel === 'fsr' ? 'easu'
-        : cp.kernel === 'robidouxsharp' ? 'ewa-sharp' : 'ewa';
-    const kernelBody = !cp.restore ? COPY_BODY
-      : cp.kernel === 'fsr' ? EASU_BODY
-        : ewaBody(cp.kernel === 'robidouxsharp');
+    const kid = !cp.doRestore ? 'copy' : cp.shader === 'fsr' ? 'easu' : cp.shader;
+    const body = kid === 'copy' ? COPY : kid === 'easu' ? EASU : ewaBody(kid === 'robidouxsharp');
+    const kp = this.prog(kid, body);
+    if (!kp) { if (head === up) gl.deleteTexture(up); return null; }
 
-    const needsTail = cp.restore && (cp.sharpen > 0 || cp.grain > 0);
-    const kp = this.prog(kernelKey, kernelBody);
-    if (!kp) { gl.deleteTexture(head); return null; }
+    const tail = cp.doRestore && (cp.sharpen > 0 || cp.grain > 0);
+    const b = tail ? this.target('B', dw, dh) : null;
 
-    if (!needsTail) {
-      this.draw(kp, head, headW, headH, dw, dh, null, cp, seed);
+    if (!b) {
+      this.draw(kp, head, hw, hh, dw, dh, null, cp, seed);
       this.passes++;
-      if (head !== this.texA) gl.deleteTexture(head);
-      return canvas;
+      if (head === up) gl.deleteTexture(up);
+      return surface;
     }
 
-    if (!this.ensureB(dw, dh)) {
-      this.draw(kp, head, headW, headH, dw, dh, null, cp, seed);
-      this.passes++;
-      if (head !== this.texA) gl.deleteTexture(head);
-      return canvas;
-    }
-    this.draw(kp, head, headW, headH, dw, dh, this.fboB, cp, seed);
+    this.draw(kp, head, hw, hh, dw, dh, b.fbo, cp, seed);
     this.passes++;
-    if (head !== this.texA) gl.deleteTexture(head);
+    if (head === up) gl.deleteTexture(up);
 
-    // Pass 2 — sharpen + grain, fused.
-    const tailKey = cp.kernel === 'fsr' ? 'rcas' : 'unsharp';
-    const tailBody = cp.kernel === 'fsr' ? RCAS_BODY : UNSHARP_BODY;
-    const tp = this.prog(tailKey, tailBody);
+    const tid = cp.shader === 'fsr' ? 'rcas' : 'unsharp';
+    const tp = this.prog(tid, tid === 'rcas' ? RCAS : UNSHARP);
     if (tp) {
-      this.draw(tp, this.texB!, dw, dh, dw, dh, null, cp, seed);
+      this.draw(tp, b.tex, dw, dh, dw, dh, null, cp, seed);
       this.passes++;
     } else {
-      const copy = this.prog('copy', COPY_BODY);
-      if (copy) this.draw(copy, this.texB!, dw, dh, dw, dh, null, { ...cp, deband: 0, contrast: 0, saturation: 0 }, seed);
+      const cp2 = this.prog('copy', COPY);
+      if (cp2) this.draw(cp2, b.tex, dw, dh, dw, dh, null, { ...cp, deband: 0, contrast: 0, saturation: 0 }, seed);
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    return canvas;
+    return surface;
+  }
+
+  private ensureWork(w: number, h: number) {
+    if (!this.work) {
+      this.work = document.createElement('canvas');
+      this.workCtx = this.work.getContext('2d', { willReadFrequently: true, alpha: false });
+    }
+    if (this.work.width !== w) this.work.width = w;
+    if (this.work.height !== h) this.work.height = h;
+    return this.workCtx!;
+  }
+
+  /** Returns a canvas holding the finished frame. Valid until the next call. */
+  run(
+    src: TexImageSource, sw: number, sh: number, dw: number, dh: number,
+    cp: ChainParams, seed: number
+  ): { canvas: HTMLCanvasElement; exact: boolean } | null {
+    const w = Math.max(2, Math.round(dw));
+    const h = Math.max(2, Math.round(dh));
+    if (this.init()) {
+      try {
+        const out = this.gpuRun(src, sw, sh, w, h, cp, seed);
+        if (out) return { canvas: out, exact: true };
+      } catch (e) {
+        console.warn('[studio] gpu pass failed, using CPU chain', e);
+      }
+    }
+    const ctx = this.ensureWork(w, h);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.clearRect(0, 0, w, h);
+    ctx.drawImage(src, 0, 0, w, h);
+    const img = ctx.getImageData(0, 0, w, h);
+    const needs = cp.denoise > 0 || cp.deband > 0 || cp.sharpen > 0 || cp.grain > 0
+      || cp.contrast !== 0 || cp.saturation !== 0;
+    if (needs) {
+      cpuChain(img, cp, seed);
+      ctx.putImageData(img, 0, 0);
+    }
+    this.passes = 1;
+    return { canvas: this.work!, exact: false };
   }
 
   dispose() {
     const gl = this.gl;
-    if (!gl) return;
-    for (const p of this.progs.values()) { try { gl.deleteProgram(p.program); } catch { /* ignore */ } }
+    if (gl) {
+      for (const p of this.progs.values()) { try { gl.deleteProgram(p.program); } catch { /* ignore */ } }
+      for (const t of [this.texA, this.texB]) { try { if (t) gl.deleteTexture(t); } catch { /* ignore */ } }
+      for (const f of [this.fboA, this.fboB]) { try { if (f) gl.deleteFramebuffer(f); } catch { /* ignore */ } }
+      try { gl.getExtension('WEBGL_lose_context')?.loseContext(); } catch { /* ignore */ }
+    }
     this.progs.clear();
-    for (const t of [this.texA, this.texB]) { try { if (t) gl.deleteTexture(t); } catch { /* ignore */ } }
-    for (const f of [this.fboA, this.fboB]) { try { if (f) gl.deleteFramebuffer(f); } catch { /* ignore */ } }
-    this.texA = this.texB = null; this.fboA = this.fboB = null;
+    this.gl = null; this.surface = null; this.vao = null;
+    this.texA = this.fboA = this.texB = this.fboB = null;
     this.wA = this.hA = this.wB = this.hB = 0;
-    try { gl.getExtension('WEBGL_lose_context')?.loseContext(); } catch { /* ignore */ }
-    this.gl = null; this.canvas = null; this.vao = null;
+    this.work = null; this.workCtx = null;
+    cpuScratch = null;
+    this.lost = false;
   }
 }
 
-/* ══ Band workers — CPU fallback, horizontal split with one-row halo ════════ */
+/* ── EBML / WebM muxer ───────────────────────────────────────────────────── */
 
-function bandWorkerFactory(post: (m: any, t?: any[]) => void) {
-  function blur(src: any, tmp: any, out: any, w: number, h: number) {
-    var stride = w * 4, lastX = (w - 1) * 4, lastY = (h - 1) * stride;
-    var x, y, c, row, col, sum, xa, xb, ya, yb;
-    for (y = 0; y < h; y++) {
-      row = y * stride;
-      for (c = 0; c < 3; c++) {
-        sum = src[row + c] * 2 + src[row + (w > 1 ? 4 : 0) + c];
-        for (x = 0; x < w; x++) {
-          tmp[row + x * 4 + c] = sum / 3;
-          xa = x > 0 ? (x - 1) * 4 : 0;
-          xb = x + 2 < w ? (x + 2) * 4 : lastX;
-          sum += src[row + xb + c] - src[row + xa + c];
-        }
-      }
-    }
-    for (x = 0; x < w; x++) {
-      col = x * 4;
-      for (c = 0; c < 3; c++) {
-        sum = tmp[col + c] * 2 + tmp[(h > 1 ? stride : 0) + col + c];
-        for (y = 0; y < h; y++) {
-          out[y * stride + col + c] = sum / 3;
-          ya = y > 0 ? (y - 1) * stride : 0;
-          yb = y + 2 < h ? (y + 2) * stride : lastY;
-          sum += tmp[yb + col + c] - tmp[ya + col + c];
-        }
-      }
-    }
+class Bytes {
+  buf: Uint8Array;
+  len = 0;
+  constructor(cap = 4096) { this.buf = new Uint8Array(cap); }
+  private need(n: number) {
+    if (this.len + n <= this.buf.length) return;
+    let cap = this.buf.length * 2;
+    while (cap < this.len + n) cap *= 2;
+    const nb = new Uint8Array(cap);
+    nb.set(this.buf.subarray(0, this.len));
+    this.buf = nb;
   }
-  function hash(i: number) {
-    var x = (i ^ 0x9e3779b9) >>> 0;
-    x = Math.imul(x ^ (x >>> 15), 0x85ebca6b) >>> 0;
-    x = Math.imul(x ^ (x >>> 13), 0xc2b2ae35) >>> 0;
-    return (((x ^ (x >>> 16)) >>> 0) / 4294967295) - 0.5;
+  u8(v: number) { this.need(1); this.buf[this.len++] = v & 0xff; }
+  raw(a: Uint8Array) { this.need(a.length); this.buf.set(a, this.len); this.len += a.length; }
+  str(s: string) { for (let i = 0; i < s.length; i++) this.u8(s.charCodeAt(i)); }
+  id(a: number[]) { for (const v of a) this.u8(v); }
+  uintBE(v: number, n: number) { for (let i = n - 1; i >= 0; i--) this.u8(Math.floor(v / 2 ** (8 * i))); }
+  int16(v: number) { const x = v < 0 ? v + 65536 : v; this.u8((x >> 8) & 0xff); this.u8(x & 0xff); }
+  f64(v: number) { const b = new Uint8Array(8); new DataView(b.buffer).setFloat64(0, v); this.raw(b); }
+  vint(v: number) {
+    let len = 1;
+    while (len < 8 && v >= 2 ** (7 * len) - 1) len++;
+    for (let i = len - 1; i >= 0; i--) this.u8(Math.floor(v / 2 ** (8 * i)));
+    this.buf[this.len - len] |= 1 << (8 - len);
   }
-
-  var tmp: any = null, out: any = null, cap = 0;
-
-  return {
-    handle: function (m: any) {
-      if (!m || m.t !== 'band') return;
-      var w = m.w, h = m.h, lead = m.lead, trail = m.trail;
-      var d = new Uint8ClampedArray(m.buf);
-      var n = d.length;
-      if (cap < n) { tmp = new Uint8ClampedArray(n); out = new Uint8ClampedArray(n); cap = n; }
-      var p = m.p;
-      var dn = p.denoise / 100, db = p.deband / 100, sh = p.sharpen / 100, gr = p.grain / 100;
-      var ct = 1 + p.contrast / 100, sat = 1 + p.saturation / 100;
-      var grade = p.contrast !== 0 || p.saturation !== 0;
-      var i, px, c, v, bv, r, g, b, l, nd, ng, delta, amt;
-
-      if (dn > 0) {
-        blur(d, tmp, out, w, h);
-        for (i = 0; i < n; i += 4) {
-          for (c = 0; c < 3; c++) {
-            v = d[i + c]; bv = out[i + c];
-            d[i + c] = v + (bv - v) * (dn * Math.max(0, 1 - Math.abs(v - bv) / 26));
-          }
-        }
-      }
-      if (db > 0 || grade) {
-        var ampD = db * 2.6;
-        for (i = 0, px = 0; i < n; i += 4, px++) {
-          r = d[i]; g = d[i + 1]; b = d[i + 2];
-          if (db > 0) { nd = hash(px + m.seed + m.row0) * ampD; r += nd; g += nd; b += nd; }
-          if (grade) {
-            r = (r - 128) * ct + 128; g = (g - 128) * ct + 128; b = (b - 128) * ct + 128;
-            l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-            r = l + (r - l) * sat; g = l + (g - l) * sat; b = l + (b - l) * sat;
-          }
-          d[i] = r; d[i + 1] = g; d[i + 2] = b;
-        }
-      }
-      if (sh > 0) {
-        blur(d, tmp, out, w, h);
-        amt = sh * 1.75;
-        for (i = 0; i < n; i += 4) {
-          for (c = 0; c < 3; c++) {
-            v = d[i + c];
-            delta = (v - out[i + c]) * amt;
-            d[i + c] = v + (delta > 36 ? 36 : delta < -36 ? -36 : delta);
-          }
-        }
-      }
-      if (gr > 0) {
-        var ampG = gr * 18;
-        for (i = 0, px = 0; i < n; i += 4, px++) {
-          ng = hash(px * 3 + 7717 + m.seed + m.row0) * ampG;
-          d[i] += ng; d[i + 1] += ng; d[i + 2] += ng;
-        }
-      }
-      // Trim halo rows, return only the owned band.
-      var start = lead * w * 4;
-      var owned = (h - lead - trail) * w * 4;
-      var body = new Uint8ClampedArray(owned);
-      body.set(d.subarray(start, start + owned));
-      post({ t: 'done', id: m.id, buf: body.buffer, rows: owned / (w * 4) }, [body.buffer]);
-    },
-  };
-}
-
-type BandJob = { resolve: (r: { buf: ArrayBuffer; rows: number }) => void; reject: (e: Error) => void };
-
-class BandPool {
-  private workers: Worker[] = [];
-  private urls: string[] = [];
-  private pending = new Map<number, BandJob>();
-  private seq = 0;
-  private rr = 0;
-  readonly lanes: number;
-
-  constructor(lanes: number) {
-    this.lanes = Math.max(1, lanes);
-    const src =
-      'var api=(' + bandWorkerFactory.toString() + ')(function(m,t){self.postMessage(m,t||[]);});' +
-      'self.onmessage=function(e){api.handle(e.data);};';
-    for (let i = 0; i < this.lanes; i++) {
-      try {
-        const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
-        const w = new Worker(url);
-        w.onmessage = (e) => {
-          const m = e.data;
-          const job = this.pending.get(m?.id);
-          if (!job) return;
-          this.pending.delete(m.id);
-          if (m.t === 'done') job.resolve({ buf: m.buf, rows: m.rows });
-          else job.reject(new Error(m.message || 'Band failed'));
-        };
-        w.onerror = () => {
-          for (const [id, job] of this.pending) { this.pending.delete(id); job.reject(new Error('Band worker error')); }
-        };
-        this.workers.push(w); this.urls.push(url);
-      } catch { /* leave lanes reduced */ }
-    }
+  el(id: number[], p: Bytes) { this.id(id); this.vint(p.len); this.raw(p.view()); }
+  elU(id: number[], v: number) {
+    let n = 1;
+    while (n < 8 && v >= 2 ** (8 * n)) n++;
+    const p = new Bytes(n); p.uintBE(v, n); this.el(id, p);
   }
-
-  get ready() { return this.workers.length > 0; }
-
-  run(data: Uint8ClampedArray, w: number, h: number, p: ChainParams, seed: number): Promise<Uint8ClampedArray> {
-    const lanes = this.workers.length;
-    if (!lanes) return Promise.reject(new Error('No band workers'));
-    const bandH = Math.ceil(h / lanes);
-    const jobs: Promise<{ buf: ArrayBuffer; rows: number }>[] = [];
-    for (let k = 0; k < lanes; k++) {
-      const y0 = k * bandH;
-      if (y0 >= h) break;
-      const y1 = Math.min(h, y0 + bandH);
-      const lead = y0 > 0 ? 1 : 0;
-      const trail = y1 < h ? 1 : 0;
-      const from = y0 - lead, to = y1 + trail;
-      const rows = to - from;
-      const slice = new Uint8ClampedArray(rows * w * 4);
-      slice.set(data.subarray(from * w * 4, to * w * 4));
-      const id = ++this.seq;
-      const worker = this.workers[this.rr++ % lanes];
-      jobs.push(new Promise((resolve, reject) => {
-        this.pending.set(id, { resolve, reject });
-        worker.postMessage(
-          { t: 'band', id, buf: slice.buffer, w, h: rows, lead, trail, row0: from, seed, p },
-          [slice.buffer]
-        );
-      }));
-    }
-    return Promise.all(jobs).then((parts) => {
-      const out = new Uint8ClampedArray(w * h * 4);
-      let off = 0;
-      for (const part of parts) {
-        const body = new Uint8ClampedArray(part.buf);
-        out.set(body, off);
-        off += body.length;
-      }
-      return out;
-    });
-  }
-
-  dispose() {
-    for (const w of this.workers) { try { w.terminate(); } catch { /* ignore */ } }
-    for (const u of this.urls) { try { URL.revokeObjectURL(u); } catch { /* ignore */ } }
-    this.workers = []; this.urls = [];
-    for (const [, j] of this.pending) j.reject(new Error('Pool disposed'));
-    this.pending.clear();
+  elF(id: number[], v: number) { const p = new Bytes(8); p.f64(v); this.el(id, p); }
+  elS(id: number[], s: string) { const p = new Bytes(s.length || 1); p.str(s); this.el(id, p); }
+  elB(id: number[], b: Uint8Array) { const p = new Bytes(b.length || 1); p.raw(b); this.el(id, p); }
+  view() { return this.buf.subarray(0, this.len); }
+  take(): ArrayBuffer {
+    const c = new Uint8Array(this.len);
+    c.set(this.view());
+    return c.buffer;
   }
 }
 
-/* ══ Decode pool — overlapping seeks, the real parallelism ══════════════════ */
-
-export class DecodePool {
-  private els: HTMLVideoElement[] = [];
-  private ready: Promise<void>[] = [];
-  private rr = 0;
-  readonly lanes: number;
-  lastDecodeMs = 0;
-
-  constructor(url: string, lanes: number, prototype?: HTMLVideoElement) {
-    this.lanes = Math.max(1, lanes);
-    for (let i = 0; i < this.lanes; i++) {
-      const v = i === 0 && prototype ? prototype : document.createElement('video');
-      v.playsInline = true;
-      v.preload = 'auto';
-      v.muted = i > 0;
-      if (v.src !== url) v.src = url;
-      this.els.push(v);
-      this.ready.push(new Promise<void>((resolve) => {
-        if (v.readyState >= 1) return resolve();
-        const on = () => { v.removeEventListener('loadedmetadata', on); resolve(); };
-        v.addEventListener('loadedmetadata', on);
-        window.setTimeout(resolve, 12000);
-      }));
-    }
-  }
-
-  async warm() { await Promise.all(this.ready); }
-
-  /** Round-robin: lane k+1 starts seeking before lane k's frame is consumed. */
-  async grab(t: number): Promise<HTMLVideoElement> {
-    const v = this.els[this.rr++ % this.els.length];
-    const t0 = performance.now();
-    await new Promise<void>((resolve) => {
-      let done = false;
-      const fin = () => { if (done) return; done = true; v.removeEventListener('seeked', fin); resolve(); };
-      v.addEventListener('seeked', fin);
-      try {
-        if (Math.abs(v.currentTime - t) < 0.0005) { fin(); return; }
-        v.currentTime = t;
-      } catch { fin(); return; }
-      window.setTimeout(fin, 1200);
-    });
-    this.lastDecodeMs = performance.now() - t0;
-    return v;
-  }
-
-  /** Prefetch the next lane's seek without awaiting it. */
-  prime(t: number) {
-    const v = this.els[this.rr % this.els.length];
-    try { if (Math.abs(v.currentTime - t) > 0.0005) v.currentTime = t; } catch { /* ignore */ }
-  }
-
-  dispose(keep?: HTMLVideoElement) {
-    for (const v of this.els) {
-      if (v === keep) continue;
-      try { v.pause(); v.removeAttribute('src'); v.load(); } catch { /* ignore */ }
-    }
-    this.els = []; this.ready = [];
-  }
+export function opusHead(channels: number, preSkip: number, rate: number): Uint8Array {
+  const b = new Uint8Array(19);
+  const dv = new DataView(b.buffer);
+  const tag = 'OpusHead';
+  for (let i = 0; i < 8; i++) b[i] = tag.charCodeAt(i);
+  b[8] = 1; b[9] = channels;
+  dv.setUint16(10, preSkip, true);
+  dv.setUint32(12, rate, true);
+  dv.setInt16(16, 0, true);
+  b[18] = 0;
+  return b;
 }
 
-/* ══ Adaptive governor ══════════════════════════════════════════════════════ */
-
-export class Governor {
-  private ema = 0;
-  private n = 0;
-  shed = 0;
-
-  constructor(private budgetMs: number) {}
-
-  sample(ms: number) {
-    this.n++;
-    this.ema = this.n === 1 ? ms : this.ema * 0.82 + ms * 0.18;
-    if (this.ema > this.budgetMs * 1.35 && this.shed < 3) this.shed++;
-    else if (this.ema < this.budgetMs * 0.6 && this.shed > 0) this.shed--;
-  }
-
-  /** Sheds optional passes before it ever sheds resolution. */
-  apply(p: ChainParams): ChainParams {
-    if (this.shed === 0) return p;
-    if (this.shed === 1) return { ...p, grain: 0 };
-    if (this.shed === 2) return { ...p, grain: 0, denoise: 0 };
-    return { ...p, grain: 0, denoise: 0, deband: Math.min(p.deband, 6) };
-  }
-
-  get msPerFrame() { return this.ema; }
-  reset(budgetMs: number) { this.budgetMs = budgetMs; this.ema = 0; this.n = 0; this.shed = 0; }
-}
-
-/* ══ Engine ═════════════════════════════════════════════════════════════════ */
-
-export type StudioEngine = {
-  readonly mode: EngineMode;
-  readonly lanes: number;
-  readonly stats: EngineStats;
-  setParams(p: ChainParams): void;
-  setBudget(fps: number): void;
-  /** Consumes nothing. Caller keeps ownership of `src`. */
-  process(src: TexImageSource, sw: number, sh: number, dw: number, dh: number, seed: number): Promise<ImageBitmap>;
-  dispose(): void;
+export type MuxCfg = {
+  videoCodecId: 'V_AV1' | 'V_VP9';
+  videoPrivate?: Uint8Array | null;
+  width: number; height: number; fps: number; durationMs: number;
+  audio?: { head: Uint8Array; codecDelayNs: number } | null;
 };
 
-export function createStudioEngine(
-  initial: ChainParams,
-  opts: { bandLanes?: number; budgetFps?: number; onMode?: (m: EngineMode, lanes: number) => void } = {}
-): StudioEngine {
-  let params = initial;
-  let disposed = false;
-  const gpu = new GpuChain();
-  let pool: BandPool | null = null;
-  let mode: EngineMode = 'main';
-  let lanes = 1;
+export class WebMMuxer {
+  private parts: BlobPart[] = [];
+  private cluster: Bytes | null = null;
+  private clusterMs = 0;
 
-  const gpuOk = gpu.available;
-  if (gpuOk) { mode = 'gpu'; lanes = 1; }
-  else if (typeof Worker !== 'undefined' && typeof OffscreenCanvas !== 'undefined') {
-    pool = new BandPool(opts.bandLanes ?? FAST_DEFAULTS.bandLanes);
-    if (pool.ready) { mode = 'bands'; lanes = pool.lanes; }
-    else { pool.dispose(); pool = null; }
-  }
-  opts.onMode?.(mode, lanes);
+  constructor(cfg: MuxCfg) {
+    const head = new Bytes(512);
+    const ebml = new Bytes(64);
+    ebml.elU([0x42, 0x86], 1); ebml.elU([0x42, 0xF7], 1);
+    ebml.elU([0x42, 0xF2], 4); ebml.elU([0x42, 0xF3], 8);
+    ebml.elS([0x42, 0x82], 'webm');
+    ebml.elU([0x42, 0x87], 2); ebml.elU([0x42, 0x85], 2);
+    head.el([0x1A, 0x45, 0xDF, 0xA3], ebml);
 
-  const gov = new Governor(1000 / (opts.budgetFps ?? FAST_DEFAULTS.fps));
+    head.id([0x18, 0x53, 0x80, 0x67]);
+    head.raw(new Uint8Array([0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]));
 
-  let work: HTMLCanvasElement | null = null;
-  let workCtx: CanvasRenderingContext2D | null = null;
-  const ensureWork = (w: number, h: number) => {
-    if (!work) {
-      work = document.createElement('canvas');
-      workCtx = work.getContext('2d', { willReadFrequently: true, alpha: false });
+    const info = new Bytes(96);
+    info.elU([0x2A, 0xD7, 0xB1], 1_000_000);
+    info.elF([0x44, 0x89], Math.max(1, cfg.durationMs));
+    info.elS([0x4D, 0x80], 'ReaganXS Studio');
+    info.elS([0x57, 0x41], 'ReaganXS Studio');
+    head.el([0x15, 0x49, 0xA9, 0x66], info);
+
+    const tracks = new Bytes(320);
+    const v = new Bytes(128);
+    v.elU([0xD7], 1); v.elU([0x73, 0xC5], 1); v.elU([0x83], 1);
+    v.elS([0x86], cfg.videoCodecId);
+    v.elU([0x23, 0xE3, 0x83], Math.round(1e9 / cfg.fps));
+    if (cfg.videoPrivate && cfg.videoPrivate.length) v.elB([0x63, 0xA2], cfg.videoPrivate);
+    const vid = new Bytes(24);
+    vid.elU([0xB0], cfg.width); vid.elU([0xBA], cfg.height);
+    v.el([0xE0], vid);
+    tracks.el([0xAE], v);
+
+    if (cfg.audio) {
+      const a = new Bytes(160);
+      a.elU([0xD7], 2); a.elU([0x73, 0xC5], 2); a.elU([0x83], 2);
+      a.elS([0x86], 'A_OPUS');
+      a.elB([0x63, 0xA2], cfg.audio.head);
+      a.elU([0x56, 0xAA], cfg.audio.codecDelayNs);
+      a.elU([0x56, 0xBB], 80_000_000);
+      const aud = new Bytes(24);
+      aud.elF([0xB5], 48000); aud.elU([0x9F], 2);
+      a.el([0xE1], aud);
+      tracks.el([0xAE], a);
     }
-    if (work.width !== w) work.width = w;
-    if (work.height !== h) work.height = h;
-    return workCtx!;
-  };
+    head.el([0x16, 0x54, 0xAE, 0x6B], tracks);
+    this.parts.push(head.take());
+  }
 
-  let gpuMs = 0;
-  let frames = 0;
-  let passes = 0;
+  private flush() {
+    if (!this.cluster) return;
+    const wrapped = new Bytes(this.cluster.len + 12);
+    wrapped.el([0x1F, 0x43, 0xB6, 0x75], this.cluster);
+    this.parts.push(wrapped.take());
+    this.cluster = null;
+  }
 
-  return {
-    get mode() { return mode; },
-    get lanes() { return lanes; },
-    get stats(): EngineStats {
-      return {
-        mode, lanes, decodeLanes: 0,
-        msPerFrame: gov.msPerFrame, gpuMs, decodeMs: 0, passes, frames,
-      };
-    },
+  private open(ms: number) {
+    this.flush();
+    this.cluster = new Bytes(1 << 18);
+    this.clusterMs = Math.max(0, Math.round(ms));
+    this.cluster.elU([0xE7], this.clusterMs);
+  }
 
-    setParams(p) { params = p; },
-    setBudget(fps) { gov.reset(1000 / Math.max(1, fps)); },
+  add(track: number, data: Uint8Array, us: number, key: boolean) {
+    const ms = Math.round(us / 1000);
+    if (!this.cluster || (track === 1 && key) || ms - this.clusterMs > 1000) this.open(ms);
+    let rel = ms - this.clusterMs;
+    if (rel < -32000 || rel > 32000) { this.open(ms); rel = 0; }
+    const b = new Bytes(data.length + 8);
+    b.vint(track); b.int16(rel); b.u8(key ? 0x80 : 0x00); b.raw(data);
+    this.cluster!.el([0xA3], b);
+  }
 
-    async process(src, sw, sh, dw, dh, seed) {
-      if (disposed) throw new Error('Engine disposed');
-      const t0 = performance.now();
-      const cp = gov.apply(params);
+  finish(): Blob {
+    this.flush();
+    return new Blob(this.parts, { type: 'video/webm' });
+  }
+}
 
-      if (mode === 'gpu') {
-        const out = gpu.run(src, sw, sh, dw, dh, cp, seed);
-        if (out) {
-          passes = gpu.passes;
-          const bmp = await createImageBitmap(out);
-          gpuMs = performance.now() - t0;
-          gov.sample(gpuMs);
-          frames++;
-          return bmp;
-        }
-        // Context lost mid-session — fall through to CPU once.
-        mode = pool?.ready ? 'bands' : 'main';
-        lanes = pool?.lanes ?? 1;
-        opts.onMode?.(mode, lanes);
-      }
+export function descBytes(d: unknown): Uint8Array | null {
+  if (!d) return null;
+  if (d instanceof ArrayBuffer) return new Uint8Array(d);
+  if (ArrayBuffer.isView(d)) {
+    const v = d as ArrayBufferView;
+    return new Uint8Array(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength));
+  }
+  return null;
+}
 
-      const ctx = ensureWork(dw, dh);
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-      ctx.clearRect(0, 0, dw, dh);
-      ctx.drawImage(src, 0, 0, dw, dh);
-      const img = ctx.getImageData(0, 0, dw, dh);
+export async function validateWebM(blob: Blob, w: number, expectDur: number): Promise<boolean> {
+  if (blob.size < 4096) return false;
+  const url = URL.createObjectURL(blob);
+  const v = document.createElement('video');
+  v.preload = 'metadata'; v.muted = true;
+  const ok = await new Promise<boolean>((res) => {
+    const t = window.setTimeout(() => res(false), 9000);
+    v.onloadedmetadata = () => {
+      window.clearTimeout(t);
+      const d = v.duration;
+      const durOk = !isFinite(d) || (d > expectDur * 0.6 && d < expectDur * 1.6);
+      res(v.videoWidth === w && durOk);
+    };
+    v.onerror = () => { window.clearTimeout(t); res(false); };
+    v.src = url;
+  });
+  v.removeAttribute('src'); v.load();
+  URL.revokeObjectURL(url);
+  return ok;
+}
 
-      if (mode === 'bands' && pool?.ready) {
-        try {
-          const body = await pool.run(img.data, dw, dh, cp, seed);
-          img.data.set(body);
-          passes = 1;
-        } catch {
-          mode = 'main'; lanes = 1;
-          opts.onMode?.(mode, lanes);
-        }
-      }
+/* ── codec probes ────────────────────────────────────────────────────────── */
 
-      ctx.putImageData(img, 0, 0);
-      const bmp = await createImageBitmap(work!);
-      gpuMs = performance.now() - t0;
-      gov.sample(gpuMs);
-      frames++;
-      return bmp;
-    },
+export type VideoCodec = 'av1' | 'vp9';
 
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      gpu.dispose();
-      pool?.dispose();
-      pool = null;
-      work = null; workCtx = null;
-    },
-  };
+const AV1_MR = ['av01.0.09M.08', 'av01.0.08M.08', 'av01.0.05M.08', 'av01.0.04M.08', 'av01'];
+const AV1_WC = ['av01.0.09M.08', 'av01.0.08M.08', 'av01.0.05M.08', 'av01.0.04M.08'];
+const VP9_WC = ['vp09.00.51.08', 'vp09.00.41.08', 'vp09.00.40.08', 'vp09.00.31.08'];
+
+export function probeRecorder(pref: VideoCodec, audio: boolean) {
+  if (typeof MediaRecorder === 'undefined') return null;
+  const order: VideoCodec[] = pref === 'av1' ? ['av1', 'vp9'] : ['vp9', 'av1'];
+  for (const c of order) {
+    for (const id of c === 'av1' ? AV1_MR : ['vp9']) {
+      const m = `video/webm;codecs=${id}${audio ? ',opus' : ''}`;
+      if (MediaRecorder.isTypeSupported(m)) return { mime: m, codec: c };
+    }
+  }
+  return null;
+}
+
+export function recorderCaps() {
+  if (typeof MediaRecorder === 'undefined') return { av1: null as string | null, vp9: null as string | null };
+  let av1: string | null = null;
+  for (const id of AV1_MR) {
+    if (MediaRecorder.isTypeSupported(`video/webm;codecs=${id},opus`)) { av1 = id; break; }
+  }
+  return { av1, vp9: MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus') ? 'vp9' : null };
+}
+
+export async function probeWebCodecs(
+  pref: VideoCodec, w: number, h: number, fps: number, bitrate: number
+): Promise<{ codec: string; codecKind: VideoCodec } | null> {
+  if (typeof window === 'undefined' || !('VideoEncoder' in window)) return null;
+  const VE = (window as unknown as {
+    VideoEncoder: { isConfigSupported: (c: unknown) => Promise<{ supported?: boolean }> };
+  }).VideoEncoder;
+  const order: VideoCodec[] = pref === 'av1' ? ['av1', 'vp9'] : ['vp9', 'av1'];
+  for (const kind of order) {
+    for (const codec of kind === 'av1' ? AV1_WC : VP9_WC) {
+      try {
+        const r = await VE.isConfigSupported({
+          codec, width: w, height: h, bitrate, framerate: fps,
+          latencyMode: 'quality', hardwareAcceleration: 'no-preference',
+        });
+        if (r && r.supported) return { codec, codecKind: kind };
+      } catch { /* next */ }
+    }
+  }
+  return null;
+}
+
+export function canvasToBlob(c: HTMLCanvasElement, type: string, q: number): Promise<Blob> {
+  return new Promise((res, rej) =>
+    c.toBlob((b) => (b ? res(b) : rej(new Error('Encode failed'))), type, q));
+}
+
+/* ── test chart ──────────────────────────────────────────────────────────── */
+
+export async function makeTestChart(): Promise<Blob> {
+  const S = 620;
+  const c = document.createElement('canvas');
+  c.width = S; c.height = S;
+  const x = c.getContext('2d')!;
+  const bg = x.createLinearGradient(0, 0, S, S);
+  bg.addColorStop(0, '#1b1410'); bg.addColorStop(1, '#0e0b09');
+  x.fillStyle = bg; x.fillRect(0, 0, S, S);
+
+  const ramp = x.createLinearGradient(24, 0, S - 24, 0);
+  ramp.addColorStop(0, '#120d0a'); ramp.addColorStop(0.5, '#6b5a4d'); ramp.addColorStop(1, '#f7ece4');
+  x.fillStyle = ramp; x.fillRect(24, 24, S - 48, 62);
+
+  const hue = x.createLinearGradient(24, 0, S - 24, 0);
+  ['#f97316', '#fbbf24', '#a3e635', '#22d3ee', '#c084fc', '#e879f9', '#fb7185']
+    .forEach((h, i, a) => hue.addColorStop(i / (a.length - 1), h));
+  x.fillStyle = hue; x.fillRect(24, 96, S - 48, 34);
+
+  x.save(); x.translate(24, 152);
+  for (let g = 0; g < 6; g++) {
+    const bw = (S - 48) / 6;
+    for (let i = 0; i < 22; i++) {
+      const lw = 1 + g * 0.55;
+      x.fillStyle = i % 2 ? '#f7ece4' : '#17110d';
+      x.fillRect(g * bw + i * lw * 2, 0, lw, 86);
+    }
+  }
+  x.restore();
+
+  x.strokeStyle = '#c084fc'; x.lineWidth = 1.4;
+  for (let r = 12; r < 96; r += 9) { x.beginPath(); x.arc(120, 350, r, 0, Math.PI * 2); x.stroke(); }
+  x.strokeStyle = '#22d3ee';
+  for (let a = 0; a < 36; a++) {
+    x.beginPath(); x.moveTo(320, 350);
+    x.lineTo(320 + Math.cos((a / 36) * Math.PI * 2) * 92, 350 + Math.sin((a / 36) * Math.PI * 2) * 92);
+    x.stroke();
+  }
+  ['#fb7185', '#f97316', '#fbbf24', '#a3e635', '#22d3ee', '#c084fc'].forEach((p, i) => {
+    x.fillStyle = p;
+    x.fillRect(438 + (i % 3) * 54, 268 + Math.floor(i / 3) * 54, 46, 46);
+  });
+
+  x.fillStyle = '#f7ece4';
+  x.font = '600 26px ui-sans-serif, system-ui, sans-serif';
+  x.fillText('ReaganXS', 24, 486);
+  x.font = '400 15px ui-monospace, monospace';
+  x.fillStyle = '#c9b3a3';
+  x.fillText('RESOLUTION · GRADIENT · CHROMA', 24, 512);
+  x.font = '400 12px ui-monospace, monospace';
+  x.fillStyle = '#8d7566';
+  x.fillText('the quick brown fox jumps over 0123456789', 24, 536);
+
+  const nz = x.getImageData(0, 0, S, S);
+  for (let i = 0, px = 0; i < nz.data.length; i += 4, px++) {
+    const n = hashNoise(px * 5 + 31) * 26;
+    nz.data[i] += n; nz.data[i + 1] += n; nz.data[i + 2] += n;
+  }
+  x.putImageData(nz, 0, 0);
+  x.strokeStyle = 'rgba(249,115,22,.55)'; x.lineWidth = 2;
+  x.strokeRect(1, 1, S - 2, S - 2);
+  return canvasToBlob(c, 'image/png', 1);
 }
