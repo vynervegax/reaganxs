@@ -1,26 +1,28 @@
 //desktop PWA — ReaganXS Studio
 'use client';
 
-import { createStudioPipeline } from './useStudioPipeline';
 import {
   useCallback, useEffect, useMemo, useRef, useState,
   type CSSProperties, type PointerEvent as RPointerEvent,
 } from 'react';
+import {
+  createStudioPipeline,
+  type StudioPipeline,
+  type PipelineParams,
+  type PipelineMode,
+} from './useStudioPipeline';
 
 /* ══════════════════════════════════════════════════════════════════════════
-   ReaganXS Studio — on-device restoration workspace.
+   Restoration is carried by three real WebGL2 kernels: EWA-RobidouxSharp,
+   EWA-Robidoux and FSR 1.0 (EASU → RCAS). Real-ESRGAN and Real-CUGAN hold the
+   two neural slots as declared placeholders until weights ship.
 
-   Restoration is carried by three real WebGL2 kernels compiled in this file:
-   EWA-RobidouxSharp, EWA-Robidoux and FSR 1.0 (EASU → RCAS). They replace the neural
-   weights entirely. Real-ESRGAN and Real-CUGAN occupy the two neural slots as
-   declared placeholders until weights ship.
+   All frame processing runs through createStudioPipeline(): a Worker driving
+   OffscreenCanvas + WebGL2, falling back to the identical processor on the main
+   thread. Preview, offline export, live capture and stills share it, so the
+   comparison you drag is the file you download.
 
-   One dispatch point — renderProcessed() — serves the preview, the offline
-   encoder and the live recorder, so the comparison you drag is the file you
-   download.
-
-   OFFLINE  seek → worker(OffscreenCanvas + kernel/chain) → VideoFrame(i/fps) → VideoEncoder → WebM
-   (frame pipeline: worker prepares next frame while main thread encodes current)
+   OFFLINE  seek → pipeline(frame i+1) while encoding frame i → VideoFrame(i/fps)
    LIVE     canvas.captureStream + MediaRecorder (realtime fallback)
    AV1 first, VP9 only fallback. VP8 and H.264 are never selected.
    ══════════════════════════════════════════════════════════════════════════ */
@@ -32,11 +34,10 @@ const API_BASE = (
 ).trim().replace(/\/+$/, '');
 
 const SESSION_KEY = 'rx_studio_session';
-const PARAMS_KEY = 'rx_studio_params_v6';
-const HISTORY_KEY = 'rx_studio_history_v6';
+const PARAMS_KEY = 'rx_studio_params_v7';
+const HISTORY_KEY = 'rx_studio_history_v7';
 const VIEW_KEY = 'rx_studio_view';
 const PRESET_KEY = 'rx_studio_user_presets';
-
 const LARGE_ADVISORY_BYTES = 2 * 1024 * 1024 * 1024;
 
 function audioDecodeBudget(): number {
@@ -51,15 +52,8 @@ type NeuralId = 'esrgan' | 'cugan';
 type EngineId = ShaderId | NeuralId;
 
 type EngineSpec = {
-  id: EngineId;
-  name: string;
-  family: string;
-  note: string;
-  detail: string;
-  live: boolean;
-  speed: number;
-  quality: number;
-  accent: string;
+  id: EngineId; name: string; family: string; note: string; detail: string;
+  live: boolean; speed: number; quality: number; accent: string;
 };
 
 const ENGINES: readonly EngineSpec[] = [
@@ -67,8 +61,8 @@ const ENGINES: readonly EngineSpec[] = [
     id: 'robidouxsharp',
     name: 'EWA · RobidouxSharp',
     family: 'Keys cubic · B 0.262 / C 0.369',
-    note: 'Tighter support. Recovers edge bite on low-bitrate sources without Lanczos ringing.',
-    detail: 'RobidouxSharp Keys cubic under the same EWA gather. Sharper lobes than plain Robidoux — first choice for live action and archival sources that need more edge definition.',
+    note: 'Tighter support. Recovers edge bite without Lanczos ringing.',
+    detail: 'RobidouxSharp Keys cubic under an elliptical-weighted-average gather. Sharper lobes than plain Robidoux — first choice for live action and archival sources that need more edge definition.',
     live: true, speed: 90, quality: 88, accent: '#22d3ee',
   },
   {
@@ -76,7 +70,7 @@ const ENGINES: readonly EngineSpec[] = [
     name: 'EWA · Robidoux',
     family: 'Keys cubic · B 0.378 / C 0.311',
     note: 'Softer lobes. Avoids amplifying compression artefacts.',
-    detail: 'Robidoux Keys cubic under the same EWA gather. Softer lobes than RobidouxSharp — best on noisy, archival or low-bitrate sources.',
+    detail: 'Robidoux Keys cubic under the same EWA gather. Gentler lobes than RobidouxSharp — best on noisy, archival or low-bitrate sources.',
     live: true, speed: 92, quality: 80, accent: '#c084fc',
   },
   {
@@ -126,10 +120,7 @@ type ExportMode = 'offline' | 'live';
 type QualityMode = 'speed' | 'balanced' | 'performance';
 
 type Params = {
-  shader: ShaderId;
-  doRestore: boolean;
-  antiring: number;
-  scale: 1 | 2 | 4;
+  shader: ShaderId; doRestore: boolean; antiring: number; scale: 1 | 2 | 4;
   denoise: number; deband: number; contrast: number; saturation: number;
   sharpen: number; grain: number;
   format: 'png' | 'jpeg' | 'webp'; quality: number; optimize: boolean;
@@ -181,6 +172,14 @@ const DEFAULT_PARAMS: Params = {
 };
 
 const DEFAULT_VIEW: View = { split: 50, zoom: 1, grid: false, checker: true, panX: 0, panY: 0 };
+
+function pipelineParams(p: Params): PipelineParams {
+  return {
+    shader: p.shader, doRestore: p.doRestore, antiring: p.antiring,
+    denoise: p.denoise, deband: p.deband, contrast: p.contrast,
+    saturation: p.saturation, sharpen: p.sharpen, grain: p.grain,
+  };
+}
 
 function modeSettings(mode: QualityMode): Partial<Params> {
   if (mode === 'speed') {
@@ -274,8 +273,7 @@ function formatBytes(n: number) {
 }
 function formatClock(ms: number) {
   const s = Math.floor(ms / 1000);
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
   return h > 0
     ? `${h}:${String(m).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
     : `${String(m).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
@@ -318,361 +316,11 @@ function effectiveBitrate(p: Params, span: number) {
   }
   return Math.round(p.bitrate * 1_000_000);
 }
-function needsChain(p: Params): boolean {
-  return p.denoise > 0 || p.deband > 0 || p.sharpen > 0 || p.grain > 0 || p.contrast !== 0 || p.saturation !== 0;
-}
 function webScenarioFor(mb: number, demo: boolean) {
   if (demo) return { id: 10, codec: 'vp9', crf: 40, preset: 8 };
   if (mb < 50) return { id: 6, codec: 'av1', crf: 32, preset: 4 };
   if (mb <= 200) return { id: 7, codec: 'av1', crf: 34, preset: 5 };
   return { id: 8, codec: 'av1', crf: 36, preset: 6 };
-}
-
-/* ══ WebGL2 kernels ═════════════════════════════════════════════════════════ */
-
-const VERT = `#version 300 es
-in vec2 aPos;
-out vec2 vUv;
-void main(){
-  vUv = aPos * 0.5 + 0.5;
-  gl_Position = vec4(aPos, 0.0, 1.0);
-}`;
-
-const HEAD = `#version 300 es
-precision highp float;
-in vec2 vUv;
-out vec4 fragColor;
-uniform sampler2D uTex;
-uniform vec2 uSrc;
-uniform vec2 uDst;
-uniform float uSharp;
-uniform float uRing;
-
-vec3 tap(ivec2 p){
-  ivec2 c = clamp(p, ivec2(0), ivec2(uSrc) - ivec2(1));
-  return texelFetch(uTex, c, 0).rgb;
-}
-float luma(vec3 c){ return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
-`;
-
-const KEYS = `
-float keys(float x, float B, float C){
-  float ax = abs(x);
-  if (ax < 1.0)
-    return ((12.0-9.0*B-6.0*C)*ax*ax*ax + (-18.0+12.0*B+6.0*C)*ax*ax + (6.0-2.0*B)) / 6.0;
-  if (ax < 2.0)
-    return ((-B-6.0*C)*ax*ax*ax + (6.0*B+30.0*C)*ax*ax + (-12.0*B-48.0*C)*ax + (8.0*B+24.0*C)) / 6.0;
-  return 0.0;
-}
-float robidoux(float x){ return keys(x, 0.37821575509399867, 0.31089212245300069); }
-float robidouxSharp(float x){ return keys(x, 0.26201440201440205, 0.36899279899279900); }
-`;
-
-
-function ewaBody(kind: 'robidouxsharp' | 'robidoux') {
-  const support = 2.0;
-  const weight = kind === 'robidouxsharp' ? 'robidouxSharp(dist)' : 'robidoux(dist)';
-  return `
-${KEYS}
-void main(){
-  vec2 scale = uSrc / uDst;
-  float r = max(max(scale.x, scale.y), 1.0);
-  vec2 pos = vUv * uSrc - 0.5;
-  ivec2 base = ivec2(floor(pos));
-  int reach = min(int(ceil(r * ${support.toFixed(1)})) + 1, 8);
-
-  vec3 sum = vec3(0.0);
-  float wsum = 0.0;
-  vec3 mn = vec3(1e9), mx = vec3(-1e9);
-
-  for (int dy = -8; dy <= 8; dy++){
-    if (dy < -reach || dy > reach) continue;
-    for (int dx = -8; dx <= 8; dx++){
-      if (dx < -reach || dx > reach) continue;
-      ivec2 p = base + ivec2(dx, dy);
-      vec2 d = vec2(p) - pos;
-      float dist = length(d) / r;
-      float w = ${weight};
-      if (abs(w) < 1e-6) continue;
-      vec3 c = tap(p);
-      sum += c * w; wsum += w;
-      mn = min(mn, c); mx = max(mx, c);
-    }
-  }
-  vec3 outC = wsum != 0.0 ? sum / wsum : tap(base);
-  outC = mix(outC, clamp(outC, mn, mx), uRing);
-  fragColor = vec4(clamp(outC, 0.0, 1.0), 1.0);
-}`;
-}
-
-const EASU_BODY = `
-float lanczos2(float x){
-  float ax = abs(x);
-  if (ax < 1e-5) return 1.0;
-  if (ax >= 2.0) return 0.0;
-  float px = 3.141592653589793 * ax;
-  return (sin(px) * sin(px * 0.5)) / (px * px * 0.5);
-}
-void main(){
-  vec2 scale = uSrc / uDst;
-  vec2 pos = vUv * uSrc - 0.5;
-  ivec2 b = ivec2(floor(pos));
-  vec2 f = pos - vec2(b);
-
-  float lB = luma(tap(b + ivec2(0,-1)));
-  float lD = luma(tap(b + ivec2(-1,0)));
-  float lF = luma(tap(b + ivec2(1,0)));
-  float lH = luma(tap(b + ivec2(0,1)));
-
-  float gx = lF - lD;
-  float gy = lH - lB;
-  float len = max(length(vec2(gx, gy)), 1e-4);
-  vec2 dir = vec2(-gy, gx) / len;
-  float stretch = mix(1.0, 2.0, clamp(len * 4.0, 0.0, 1.0));
-  float rs = max(max(scale.x, scale.y), 1.0);
-
-  vec3 sum = vec3(0.0); float wsum = 0.0;
-  vec3 mn = vec3(1e9), mx = vec3(-1e9);
-
-  for (int dy = -1; dy <= 2; dy++){
-    for (int dx = -1; dx <= 2; dx++){
-      if ((dx == -1 && dy == -1) || (dx == 2 && dy == -1) ||
-          (dx == -1 && dy == 2)  || (dx == 2 && dy == 2)) continue;
-      vec2 d = vec2(float(dx), float(dy)) - f;
-      float along = dot(d, dir);
-      float across = dot(d, vec2(-dir.y, dir.x));
-      float dist = sqrt((along / stretch) * (along / stretch) + across * across) / rs;
-      float w = lanczos2(dist);
-      if (abs(w) < 1e-6) continue;
-      vec3 c = tap(b + ivec2(dx, dy));
-      sum += c * w; wsum += w;
-      mn = min(mn, c); mx = max(mx, c);
-    }
-  }
-  vec3 outC = wsum != 0.0 ? sum / wsum : tap(b);
-  outC = mix(outC, clamp(outC, mn, mx), max(uRing, 0.6));
-  fragColor = vec4(clamp(outC, 0.0, 1.0), 1.0);
-}`;
-
-const RCAS_BODY = `
-void main(){
-  ivec2 s = ivec2(floor(vUv * uSrc));
-  vec3 b = tap(s + ivec2(0,-1));
-  vec3 d = tap(s + ivec2(-1,0));
-  vec3 e = tap(s);
-  vec3 f = tap(s + ivec2(1,0));
-  vec3 h = tap(s + ivec2(0,1));
-
-  vec3 mn = min(min(min(b,d), min(f,h)), e);
-  vec3 mx = max(max(max(b,d), max(f,h)), e);
-
-  vec3 a = tap(s + ivec2(-1,-1));
-  vec3 c = tap(s + ivec2( 1,-1));
-  vec3 g = tap(s + ivec2(-1, 1));
-  vec3 i = tap(s + ivec2( 1, 1));
-  mn = min(mn, mix(mn, min(min(a,c), min(g,i)), 0.5));
-  mx = max(mx, mix(mx, max(max(a,c), max(g,i)), 0.5));
-
-  float peak = -1.0 / mix(8.0, 4.0, clamp(uSharp, 0.0, 1.0));
-  vec3 hitMin = mn / max(4.0 * mx, vec3(1e-4));
-  vec3 hitMax = (vec3(1.0) - mx) / min(4.0 * mn - vec3(4.0), vec3(-1e-4));
-  vec3 lobe3 = max(-hitMin, hitMax);
-  float lobe = clamp(max(peak, max(lobe3.r, max(lobe3.g, lobe3.b))), -0.24, 0.0);
-
-  vec3 outC = (e + lobe * (b + d + f + h)) / (1.0 + 4.0 * lobe);
-  fragColor = vec4(clamp(outC, 0.0, 1.0), 1.0);
-}`;
-
-type GlProg = { program: WebGLProgram; u: Record<string, WebGLUniformLocation | null> };
-
-let gl: WebGL2RenderingContext | null = null;
-let glCanvas: HTMLCanvasElement | null = null;
-let glVao: WebGLVertexArrayObject | null = null;
-let glLost = false;
-const glProgs = new Map<string, GlProg>();
-let midTex: WebGLTexture | null = null;
-let midFbo: WebGLFramebuffer | null = null;
-let midW = 0;
-let midH = 0;
-
-function glContext(): WebGL2RenderingContext | null {
-  if (glLost || typeof document === 'undefined') return null;
-  if (gl && glCanvas) return gl;
-  const c = document.createElement('canvas');
-  const ctx = c.getContext('webgl2', {
-    alpha: false, antialias: false, depth: false, stencil: false,
-    premultipliedAlpha: false, preserveDrawingBuffer: true,
-    powerPreference: 'high-performance',
-  });
-  if (!ctx) { glLost = true; return null; }
-  c.addEventListener('webglcontextlost', (e) => {
-    e.preventDefault();
-    glLost = true; gl = null; glCanvas = null;
-    glProgs.clear(); midTex = null; midFbo = null; midW = 0; midH = 0;
-  });
-  const buf = ctx.createBuffer();
-  ctx.bindBuffer(ctx.ARRAY_BUFFER, buf);
-  ctx.bufferData(ctx.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), ctx.STATIC_DRAW);
-  const vao = ctx.createVertexArray();
-  ctx.bindVertexArray(vao);
-  ctx.enableVertexAttribArray(0);
-  ctx.vertexAttribPointer(0, 2, ctx.FLOAT, false, 0, 0);
-  gl = ctx; glCanvas = c; glVao = vao;
-  return ctx;
-}
-
-function shadersAvailable(): boolean { return glContext() !== null; }
-
-function compileProg(key: string, body: string): GlProg | null {
-  const ctx = glContext();
-  if (!ctx) return null;
-  const hit = glProgs.get(key);
-  if (hit) return hit;
-  const mk = (type: number, src: string) => {
-    const s = ctx.createShader(type);
-    if (!s) return null;
-    ctx.shaderSource(s, src); ctx.compileShader(s);
-    if (!ctx.getShaderParameter(s, ctx.COMPILE_STATUS)) {
-      console.warn('[studio] shader compile', key, ctx.getShaderInfoLog(s));
-      ctx.deleteShader(s); return null;
-    }
-    return s;
-  };
-  const vs = mk(ctx.VERTEX_SHADER, VERT);
-  const fs = mk(ctx.FRAGMENT_SHADER, HEAD + body);
-  if (!vs || !fs) return null;
-  const program = ctx.createProgram();
-  if (!program) return null;
-  ctx.attachShader(program, vs); ctx.attachShader(program, fs);
-  ctx.bindAttribLocation(program, 0, 'aPos');
-  ctx.linkProgram(program);
-  ctx.deleteShader(vs); ctx.deleteShader(fs);
-  if (!ctx.getProgramParameter(program, ctx.LINK_STATUS)) {
-    console.warn('[studio] shader link', key, ctx.getProgramInfoLog(program));
-    ctx.deleteProgram(program); return null;
-  }
-  const u: Record<string, WebGLUniformLocation | null> = {};
-  for (const n of ['uTex', 'uSrc', 'uDst', 'uSharp', 'uRing']) u[n] = ctx.getUniformLocation(program, n);
-  const p = { program, u };
-  glProgs.set(key, p);
-  return p;
-}
-
-function bodyFor(id: ShaderId | 'easu' | 'rcas'): { key: string; body: string } {
-  if (id === 'robidouxsharp') return { key: 'ewa-robidouxsharp', body: ewaBody('robidouxsharp') };
-  if (id === 'robidoux') return { key: 'ewa-robidoux', body: ewaBody('robidoux') };
-  if (id === 'rcas') return { key: 'rcas', body: RCAS_BODY };
-  return { key: 'easu', body: EASU_BODY };
-}
-
-function uploadTex(ctx: WebGL2RenderingContext, src: TexImageSource, w: number, h: number) {
-  const tex = ctx.createTexture();
-  if (!tex) return null;
-  ctx.bindTexture(ctx.TEXTURE_2D, tex);
-  ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_MIN_FILTER, ctx.LINEAR);
-  ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_MAG_FILTER, ctx.LINEAR);
-  ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_WRAP_S, ctx.CLAMP_TO_EDGE);
-  ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_WRAP_T, ctx.CLAMP_TO_EDGE);
-  ctx.pixelStorei(ctx.UNPACK_FLIP_Y_WEBGL, 1);
-  ctx.texImage2D(ctx.TEXTURE_2D, 0, ctx.RGBA, w, h, 0, ctx.RGBA, ctx.UNSIGNED_BYTE, src);
-  ctx.pixelStorei(ctx.UNPACK_FLIP_Y_WEBGL, 0);
-  return tex;
-}
-
-function drawPass(
-  ctx: WebGL2RenderingContext, prog: GlProg, tex: WebGLTexture,
-  sw: number, sh: number, dw: number, dh: number,
-  sharp: number, ring: number, fbo: WebGLFramebuffer | null
-) {
-  ctx.bindFramebuffer(ctx.FRAMEBUFFER, fbo);
-  ctx.viewport(0, 0, dw, dh);
-  ctx.useProgram(prog.program);
-  ctx.bindVertexArray(glVao);
-  ctx.activeTexture(ctx.TEXTURE0);
-  ctx.bindTexture(ctx.TEXTURE_2D, tex);
-  ctx.uniform1i(prog.u.uTex, 0);
-  ctx.uniform2f(prog.u.uSrc, sw, sh);
-  ctx.uniform2f(prog.u.uDst, dw, dh);
-  ctx.uniform1f(prog.u.uSharp, sharp);
-  ctx.uniform1f(prog.u.uRing, ring);
-  ctx.drawArrays(ctx.TRIANGLES, 0, 3);
-}
-
-function ensureMid(ctx: WebGL2RenderingContext, w: number, h: number) {
-  if (midTex && midFbo && midW === w && midH === h) return { tex: midTex, fbo: midFbo };
-  if (midTex) ctx.deleteTexture(midTex);
-  if (midFbo) ctx.deleteFramebuffer(midFbo);
-  const tex = ctx.createTexture();
-  const fbo = ctx.createFramebuffer();
-  if (!tex || !fbo) return null;
-  ctx.bindTexture(ctx.TEXTURE_2D, tex);
-  ctx.texImage2D(ctx.TEXTURE_2D, 0, ctx.RGBA, w, h, 0, ctx.RGBA, ctx.UNSIGNED_BYTE, null);
-  ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_MIN_FILTER, ctx.LINEAR);
-  ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_MAG_FILTER, ctx.LINEAR);
-  ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_WRAP_S, ctx.CLAMP_TO_EDGE);
-  ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_WRAP_T, ctx.CLAMP_TO_EDGE);
-  ctx.bindFramebuffer(ctx.FRAMEBUFFER, fbo);
-  ctx.framebufferTexture2D(ctx.FRAMEBUFFER, ctx.COLOR_ATTACHMENT0, ctx.TEXTURE_2D, tex, 0);
-  const ok = ctx.checkFramebufferStatus(ctx.FRAMEBUFFER) === ctx.FRAMEBUFFER_COMPLETE;
-  ctx.bindFramebuffer(ctx.FRAMEBUFFER, null);
-  if (!ok) { ctx.deleteTexture(tex); ctx.deleteFramebuffer(fbo); return null; }
-  midTex = tex; midFbo = fbo; midW = w; midH = h;
-  return { tex, fbo };
-}
-
-/** Runs a kernel and returns the GL canvas, valid until the next call. */
-function applyShader(
-  id: ShaderId, src: CanvasImageSource, sw: number, sh: number,
-  opts: { width: number; height: number; sharpen: number; antiring: number }
-): HTMLCanvasElement | null {
-  const ctx = glContext();
-  if (!ctx || !glCanvas) return null;
-  const w = Math.max(2, Math.round(opts.width));
-  const h = Math.max(2, Math.round(opts.height));
-  const sharp = clamp(opts.sharpen, 0, 1);
-  const ring = clamp(opts.antiring, 0, 1);
-
-  const spec = bodyFor(id === 'fsr' ? 'easu' : id);
-  const prog = compileProg(spec.key, spec.body);
-  if (!prog) return null;
-
-  if (glCanvas.width !== w) glCanvas.width = w;
-  if (glCanvas.height !== h) glCanvas.height = h;
-
-  const tex = uploadTex(ctx, src as TexImageSource, sw, sh);
-  if (!tex) return null;
-
-  if (id !== 'fsr') {
-    drawPass(ctx, prog, tex, sw, sh, w, h, sharp, ring, null);
-    ctx.deleteTexture(tex);
-    return glCanvas;
-  }
-
-  const mid = ensureMid(ctx, w, h);
-  if (!mid) {
-    drawPass(ctx, prog, tex, sw, sh, w, h, sharp, ring, null);
-    ctx.deleteTexture(tex);
-    return glCanvas;
-  }
-  drawPass(ctx, prog, tex, sw, sh, w, h, sharp, ring, mid.fbo);
-  const rcasSpec = bodyFor('rcas');
-  const rcas = compileProg(rcasSpec.key, rcasSpec.body);
-  if (rcas) drawPass(ctx, rcas, mid.tex, w, h, w, h, sharp, ring, null);
-  else drawPass(ctx, prog, mid.tex, w, h, w, h, 0, ring, null);
-  ctx.bindFramebuffer(ctx.FRAMEBUFFER, null);
-  ctx.deleteTexture(tex);
-  return glCanvas;
-}
-
-function disposeShaders() {
-  if (!gl) return;
-  for (const p of glProgs.values()) { try { gl.deleteProgram(p.program); } catch { /* ignore */ } }
-  glProgs.clear();
-  try { if (midTex) gl.deleteTexture(midTex); } catch { /* ignore */ }
-  try { if (midFbo) gl.deleteFramebuffer(midFbo); } catch { /* ignore */ }
-  midTex = null; midFbo = null; midW = 0; midH = 0;
-  try { gl.getExtension('WEBGL_lose_context')?.loseContext(); } catch { /* ignore */ }
-  gl = null; glCanvas = null; glVao = null; glLost = false;
 }
 
 /* ── sound ───────────────────────────────────────────────────────────────── */
@@ -711,159 +359,6 @@ class Sfx {
   close() { this.ctx?.close().catch(() => undefined); this.ctx = null; }
 }
 
-/* ── buffer-reused pixel chain ───────────────────────────────────────────── */
-
-type Scratch = { tmp: Uint8ClampedArray; out: Uint8ClampedArray; n: number };
-
-function ensureScratch(s: Scratch | null, n: number): Scratch {
-  if (s && s.n === n) return s;
-  return { tmp: new Uint8ClampedArray(n), out: new Uint8ClampedArray(n), n };
-}
-
-function blurInto(src: Uint8ClampedArray, s: Scratch, w: number, h: number) {
-  const { tmp, out } = s;
-  const stride = w * 4, lastX = (w - 1) * 4;
-  for (let y = 0; y < h; y++) {
-    const row = y * stride;
-    for (let c = 0; c < 3; c++) {
-      let sum = src[row + c] * 2 + src[row + (w > 1 ? 4 : 0) + c];
-      for (let x = 0; x < w; x++) {
-        tmp[row + x * 4 + c] = sum / 3;
-        const xa = x > 0 ? (x - 1) * 4 : 0;
-        const xb = x + 2 < w ? (x + 2) * 4 : lastX;
-        sum += src[row + xb + c] - src[row + xa + c];
-      }
-    }
-  }
-  const lastY = (h - 1) * stride;
-  for (let x = 0; x < w; x++) {
-    const col = x * 4;
-    for (let c = 0; c < 3; c++) {
-      let sum = tmp[col + c] * 2 + tmp[(h > 1 ? stride : 0) + col + c];
-      for (let y = 0; y < h; y++) {
-        out[y * stride + col + c] = sum / 3;
-        const ya = y > 0 ? (y - 1) * stride : 0;
-        const yb = y + 2 < h ? (y + 2) * stride : lastY;
-        sum += tmp[yb + col + c] - tmp[ya + col + c];
-      }
-    }
-  }
-}
-
-function hashNoise(i: number) {
-  let x = (i ^ 0x9e3779b9) >>> 0;
-  x = Math.imul(x ^ (x >>> 15), 0x85ebca6b) >>> 0;
-  x = Math.imul(x ^ (x >>> 13), 0xc2b2ae35) >>> 0;
-  return (((x ^ (x >>> 16)) >>> 0) / 4294967295) - 0.5;
-}
-
-function applyChain(img: ImageData, p: Params, s: Scratch, seed = 0) {
-  const w = img.width, h = img.height, d = img.data, n = d.length;
-  const dn = p.denoise / 100, db = p.deband / 100, sh = p.sharpen / 100, gr = p.grain / 100;
-  const ct = 1 + p.contrast / 100, sat = 1 + p.saturation / 100;
-  const grade = p.contrast !== 0 || p.saturation !== 0;
-
-  if (dn > 0) {
-    blurInto(d, s, w, h);
-    const b = s.out;
-    for (let i = 0; i < n; i += 4) {
-      for (let c = 0; c < 3; c++) {
-        const v = d[i + c], bv = b[i + c];
-        d[i + c] = v + (bv - v) * (dn * Math.max(0, 1 - Math.abs(v - bv) / 26));
-      }
-    }
-  }
-  if (db > 0 || grade) {
-    const amp = db * 2.6;
-    for (let i = 0, px = 0; i < n; i += 4, px++) {
-      let r = d[i], g = d[i + 1], bl = d[i + 2];
-      if (db > 0) { const nd = hashNoise(px + seed) * amp; r += nd; g += nd; bl += nd; }
-      if (grade) {
-        r = (r - 128) * ct + 128; g = (g - 128) * ct + 128; bl = (bl - 128) * ct + 128;
-        const l = 0.2126 * r + 0.7152 * g + 0.0722 * bl;
-        r = l + (r - l) * sat; g = l + (g - l) * sat; bl = l + (bl - l) * sat;
-      }
-      d[i] = r; d[i + 1] = g; d[i + 2] = bl;
-    }
-  }
-  if (sh > 0) {
-    blurInto(d, s, w, h);
-    const b = s.out, amt = sh * 1.75;
-    for (let i = 0; i < n; i += 4) {
-      for (let c = 0; c < 3; c++) {
-        const v = d[i + c];
-        const delta = (v - b[i + c]) * amt;
-        d[i + c] = v + (delta > 36 ? 36 : delta < -36 ? -36 : delta);
-      }
-    }
-  }
-  if (gr > 0) {
-    const amp = gr * 18;
-    for (let i = 0, px = 0; i < n; i += 4, px++) {
-      const ng = hashNoise(px * 3 + 7717 + seed) * amp;
-      d[i] += ng; d[i + 1] += ng; d[i + 2] += ng;
-    }
-  }
-  return img;
-}
-
-function drawScaled(ctx: CanvasRenderingContext2D, src: CanvasImageSource, sw: number, sh: number, tw: number, th: number) {
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-  let cw = sw, ch = sh, cur: CanvasImageSource = src;
-  while (cw * 2 < tw && ch * 2 < th) {
-    const st = document.createElement('canvas');
-    st.width = Math.round(cw * 2); st.height = Math.round(ch * 2);
-    const sc = st.getContext('2d'); if (!sc) break;
-    sc.imageSmoothingEnabled = true; sc.imageSmoothingQuality = 'high';
-    sc.drawImage(cur, 0, 0, st.width, st.height);
-    cur = st; cw = st.width; ch = st.height;
-  }
-  ctx.clearRect(0, 0, tw, th);
-  ctx.drawImage(cur, 0, 0, tw, th);
-}
-
-/**
- * The single dispatch point. Preview, offline encoder, live recorder and the
- * still pipeline all call this, so the selected kernel is exactly what exports.
- */
-function renderProcessed(
-  ctx: CanvasRenderingContext2D,
-  src: CanvasImageSource, sw: number, sh: number,
-  w: number, h: number,
-  p: Params, scratch: Scratch, seed: number
-): { shader: ShaderId | null; exact: boolean } {
-  let used: ShaderId | null = null;
-  let exact = false;
-
-  if (p.doRestore) {
-    const out = applyShader(p.shader, src, sw, sh, {
-      width: w, height: h,
-      sharpen: p.sharpen / 100,
-      antiring: p.antiring / 100,
-    });
-    if (out) {
-      ctx.clearRect(0, 0, w, h);
-      ctx.drawImage(out, 0, 0, w, h);
-      used = p.shader; exact = true;
-    }
-  }
-  if (!used) drawScaled(ctx, src, sw, sh, w, h);
-
-  // FSR already sharpened through RCAS — never sharpen twice.
-  const chain = used === 'fsr' ? { ...p, sharpen: 0 } : p;
-  if (needsChain(chain)) {
-    const img = ctx.getImageData(0, 0, w, h);
-    applyChain(img, chain, scratch, seed);
-    ctx.putImageData(img, 0, 0);
-  }
-  return { shader: used, exact };
-}
-
-function canvasToBlob(c: HTMLCanvasElement, type: string, q: number): Promise<Blob> {
-  return new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('Encode failed'))), type, q));
-}
-
 /* ── EBML / WebM muxer ───────────────────────────────────────────────────── */
 
 class Bytes {
@@ -897,11 +392,10 @@ class Bytes {
   elS(id: number[], s: string) { const p = new Bytes(s.length || 1); p.str(s); this.el(id, p); }
   elB(id: number[], b: Uint8Array) { const p = new Bytes(b.length || 1); p.raw(b); this.el(id, p); }
   view() { return this.buf.subarray(0, this.len); }
-  take(): BlobPart {
+  take(): ArrayBuffer {
     const c = new Uint8Array(this.len);
     c.set(this.view());
-    // Slice to a plain ArrayBuffer so it satisfies BlobPart under TS 5.x
-    return c.buffer.slice(c.byteOffset, c.byteOffset + c.byteLength);
+    return c.buffer;
   }
 }
 
@@ -1032,7 +526,25 @@ async function validateWebM(blob: Blob, w: number, expectDur: number) {
   return ok;
 }
 
+function canvasToBlob(c: HTMLCanvasElement, type: string, q: number): Promise<Blob> {
+  return new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('Encode failed'))), type, q));
+}
+
+function drawScaled(ctx: CanvasRenderingContext2D, src: CanvasImageSource, sw: number, sh: number, tw: number, th: number) {
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.clearRect(0, 0, tw, th);
+  ctx.drawImage(src, 0, 0, tw, th);
+}
+
 /* ── test chart ──────────────────────────────────────────────────────────── */
+
+function chartNoise(i: number) {
+  let x = (i ^ 0x9e3779b9) >>> 0;
+  x = Math.imul(x ^ (x >>> 15), 0x85ebca6b) >>> 0;
+  x = Math.imul(x ^ (x >>> 13), 0xc2b2ae35) >>> 0;
+  return (((x ^ (x >>> 16)) >>> 0) / 4294967295) - 0.5;
+}
 
 async function makeTestChart(): Promise<Blob> {
   const S = 620;
@@ -1083,7 +595,7 @@ async function makeTestChart(): Promise<Blob> {
 
   const nz = x.getImageData(0, 0, S, S);
   for (let i = 0, px = 0; i < nz.data.length; i += 4, px++) {
-    const n = hashNoise(px * 5 + 31) * 26;
+    const n = chartNoise(px * 5 + 31) * 26;
     nz.data[i] += n; nz.data[i + 1] += n; nz.data[i + 2] += n;
   }
   x.putImageData(nz, 0, 0);
@@ -1141,6 +653,7 @@ const IcoSave = svg(<><path d="M5 4.5h11L19.5 8v11a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1
 const IcoClock = svg(<><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></>);
 const IcoLayers = svg(<><path d="m12 3 8.5 4.5L12 12 3.5 7.5Z" /><path d="m3.5 12 8.5 4.5L20.5 12" /><path d="m3.5 16.5 8.5 4.5 8.5-4.5" /></>);
 const IcoSoon = svg(<><circle cx="12" cy="12" r="8.5" /><path d="M12 8v4l2.5 1.5" /><path d="M4.5 4.5 19.5 19.5" /></>);
+const IcoWorker = svg(<><rect x="3.5" y="6" width="17" height="12" rx="2" /><path d="M7 10h4M7 14h7M15 10h2" /></>);
 
 /* ── ambient ─────────────────────────────────────────────────────────────── */
 
@@ -1379,23 +892,23 @@ function LockScreen({ onSession, sfx, muted, onMute, standalone, installReady, o
               <h1 className="text-[40px] font-semibold leading-[1.05] tracking-tight sm:text-[52px]">
                 Three kernels.
                 <br />
-                <span className="bg-gradient-to-r from-[#f97316] via-[#e879f9] to-[#22d3ee] bg-clip-text text-transparent">No weights to download.</span>
+                <span className="bg-gradient-to-r from-[#f97316] via-[#e879f9] to-[#22d3ee] bg-clip-text text-transparent">Off the main thread.</span>
               </h1>
               <p className="max-w-lg text-[15px] leading-relaxed text-[#c9b3a3]">
                 Restoration runs on <strong className="text-[#f7ece4]">EWA-RobidouxSharp</strong>,{' '}
                 <strong className="text-[#f7ece4]">EWA-Robidoux</strong> and{' '}
                 <strong className="text-[#f7ece4]">FSR 1.0</strong> — real WebGL2 shaders compiled
-                in this page, dispatched identically in preview and export. Real-ESRGAN and
-                Real-CUGAN hold the two neural slots until weights ship. AV1 first, VP9 fallback,
-                Opus audio. Nothing is uploaded.
+                inside a Worker on an OffscreenCanvas, so the interface never stalls while frames
+                render. Real-ESRGAN and Real-CUGAN hold the two neural slots until weights ship.
+                AV1 first, VP9 fallback, Opus audio. Nothing is uploaded.
               </p>
             </div>
             <div className="grid gap-2.5 sm:grid-cols-2">
               {[
-                { i: <IcoLayers size={15} />, t: shaders ? 'Kernels compiled' : 'Canvas fallback', d: shaders ? 'RobidouxSharp · Robidoux · EASU + RCAS on WebGL2' : 'WebGL2 unavailable — high-quality resample used' },
+                { i: <IcoWorker size={15} />, t: 'Worker pipeline', d: 'OffscreenCanvas prepares frame i+1 while frame i encodes' },
+                { i: <IcoLayers size={15} />, t: shaders ? 'Kernels compiled' : 'Canvas fallback', d: shaders ? 'RobidouxSharp · Robidoux · EASU + RCAS' : 'WebGL2 unavailable — high-quality resample used' },
                 { i: <IcoClock size={15} />, t: 'No duplicated frames', d: 'Offline render · exact 1/fps timestamps' },
                 { i: <IcoChip size={15} />, t: caps.webcodecs ? 'WebCodecs ready' : 'Recorder fallback', d: caps.av1 ? `AV1 · ${caps.av1}` : caps.vp9 ? 'VP9 ready' : 'No encoder in this browser' },
-                { i: <IcoSoon size={15} />, t: 'Two neural slots', d: 'Real-ESRGAN and Real-CUGAN reserved' },
               ].map((f) => (
                 <div key={f.t} className="rounded-xl border border-white/[.07] bg-white/[.025] p-3.5 backdrop-blur-sm transition hover:border-[#f97316]/30 hover:bg-white/[.05]">
                   <div className="mb-1.5 flex items-center gap-2 text-[#f97316]">
@@ -1514,7 +1027,8 @@ export default function DesktopStudioPage() {
   const [slotNote, setSlotNote] = useState<EngineId | null>(null);
 
   const [caps, setCaps] = useState({ av1: null as string | null, vp9: null as string | null, webcodecs: false });
-  const [gpuShaders, setGpuShaders] = useState(false);
+  const [pipeMode, setPipeMode] = useState<PipelineMode>('main');
+  const [pipeAccel, setPipeAccel] = useState(false);
 
   const [job, setJob] = useState<Job>({
     status: 'idle', phase: '', stage: '', progress: 0, elapsed: 0, error: null, notice: null,
@@ -1535,16 +1049,15 @@ export default function DesktopStudioPage() {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const workCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const hiddenVideoRef = useRef<HTMLVideoElement | null>(null);
+  const pipeRef = useRef<StudioPipeline | null>(null);
 
   const jobTimer = useRef<number | null>(null);
-  const renderToken = useRef(0);
   const resultUrlRef = useRef<string | null>(null);
   const srcUrlRef = useRef<string | null>(null);
   const abortRef = useRef(false);
   const splitDrag = useRef(false);
   const panDrag = useRef<{ x: number; y: number; px: number; py: number } | null>(null);
   const scrubDrag = useRef<'play' | 'in' | 'out' | null>(null);
-  const scratchRef = useRef<Scratch | null>(null);
 
   const audioCtxRef = useRef<AudioContext | null>(null);
   const audioSrcRef = useRef<MediaElementAudioSourceNode | null>(null);
@@ -1555,7 +1068,6 @@ export default function DesktopStudioPage() {
   const paramsRef = useRef(params);
   const sourceRef = useRef<Source | null>(source);
   const trimRef = useRef({ in: 0, out: 0 });
-  const lastDrawRef = useRef({ t: -1, sig: '' });
 
   useEffect(() => { paramsRef.current = params; }, [params]);
   useEffect(() => { sourceRef.current = source; }, [source]);
@@ -1569,6 +1081,26 @@ export default function DesktopStudioPage() {
 
   const patch = useCallback((p: Partial<Params>) => setParams((o) => ({ ...o, ...p })), []);
   const activeEngine = useMemo(() => engineSpec(params.shader), [params.shader]);
+
+  /* ── pipeline lifecycle ── */
+  useEffect(() => {
+    if (!booted || !session) return;
+    const pipe = createStudioPipeline(pipelineParams(paramsRef.current), (m, a) => {
+      setPipeMode(m); setPipeAccel(a);
+    });
+    pipeRef.current = pipe;
+    return () => { pipe.dispose(); pipeRef.current = null; };
+  }, [booted, session]);
+
+  useEffect(() => {
+    pipeRef.current?.setParams(pipelineParams(params));
+  }, [params]);
+
+  const previewDims = useCallback((src: Source) => {
+    const t = targetDims(src, paramsRef.current);
+    const s = Math.min(1, 1240 / Math.max(t.w, t.h));
+    return { w: Math.max(2, Math.round(t.w * s)), h: Math.max(2, Math.round(t.h * s)) };
+  }, []);
 
   /* boot */
   useEffect(() => {
@@ -1601,7 +1133,6 @@ export default function DesktopStudioPage() {
 
     const rc = recorderCaps();
     setCaps({ ...rc, webcodecs: 'VideoEncoder' in window && 'VideoFrame' in window });
-    setGpuShaders(shadersAvailable());
 
     let gpu = 'Software rasteriser';
     try {
@@ -1661,7 +1192,6 @@ export default function DesktopStudioPage() {
       try { recorderRef.current?.stop(); } catch { /* ignore */ }
       audioCtxRef.current?.close().catch(() => undefined);
       v.pause(); v.removeAttribute('src'); v.load();
-      disposeShaders();
       sfx.close();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1716,7 +1246,6 @@ export default function DesktopStudioPage() {
     abortRef.current = true;
     try { recorderRef.current?.stop(); } catch { /* ignore */ }
     teardownSource();
-    scratchRef.current = null;
     if (resultUrlRef.current) { URL.revokeObjectURL(resultUrlRef.current); resultUrlRef.current = null; }
     setJob({
       status: 'idle', phase: '', stage: '', progress: 0, elapsed: 0, error: null, notice: null,
@@ -1731,18 +1260,18 @@ export default function DesktopStudioPage() {
     if (isImage) {
       try {
         const cap = Math.max(paramsRef.current.maxSide, 2048);
-        let bmp: ImageBitmap;
         const probe = await createImageBitmap(f);
+        let bmp = probe;
         const s = Math.min(1, cap / Math.max(probe.width, probe.height));
         if (s < 1) {
           const ow = probe.width, oh = probe.height;
-          probe.close();
           try {
             bmp = await createImageBitmap(f, {
               resizeWidth: even(ow * s), resizeHeight: even(oh * s), resizeQuality: 'high',
             });
-          } catch { bmp = await createImageBitmap(f); }
-        } else bmp = probe;
+            probe.close();
+          } catch { bmp = probe; }
+        }
         setSource({ kind: 'image', file: f, url, width: bmp.width, height: bmp.height, duration: 0, bitmap: bmp });
         setTime(0); setTrimIn(0); setTrimOut(0);
         setView((v) => ({ ...v, zoom: 1, panX: 0, panY: 0, split: 50 }));
@@ -1772,7 +1301,6 @@ export default function DesktopStudioPage() {
     setSource({ kind: 'video', file: f, url, width: v.videoWidth, height: v.videoHeight, duration, bitmap: null });
     setTime(0); setTrimIn(0); setTrimOut(duration);
     setView((vw) => ({ ...vw, zoom: 1, panX: 0, panY: 0, split: 50 }));
-    lastDrawRef.current = { t: -1, sig: '' };
     try { v.currentTime = 0; } catch { /* ignore */ }
     ensureAudioGraph();
     sfx.open();
@@ -1785,83 +1313,86 @@ export default function DesktopStudioPage() {
     await loadFile(new File([blob], 'reaganxs-test-chart.png', { type: 'image/png' }));
   }, [loadFile]);
 
-  const previewDims = useCallback((src: Source) => {
-    const t = targetDims(src, paramsRef.current);
-    const s = Math.min(1, 1240 / Math.max(t.w, t.h));
-    return { w: Math.max(2, Math.round(t.w * s)), h: Math.max(2, Math.round(t.h * s)) };
-  }, []);
-
-  /* preview — same dispatch as export */
+  /* ── preview: async loop through the shared pipeline ── */
   useEffect(() => {
-    if (!source) return;
-    let raf = 0, frames = 0, mark = performance.now(), acc = 0;
+    if (!source || !session) return;
+    let stop = false;
+    let frames = 0, mark = performance.now(), acc = 0;
+    let lastT = -1, lastSig = '';
+
     const sig = () => {
       const p = paramsRef.current;
       return [p.shader, p.doRestore, p.antiring, p.denoise, p.deband, p.contrast,
         p.saturation, p.sharpen, p.grain, p.scale, p.resolution, p.maxSide].join('|');
     };
 
-    const still = () => {
+    const paint = (raw: ImageBitmap | HTMLVideoElement, out: ImageBitmap, rw: number, rh: number) => {
       const b = beforeRef.current, a = afterRef.current;
-      if (!b || !a || !source.bitmap) return;
-      const { w, h } = previewDims(source);
-      b.width = w; b.height = h; a.width = w; a.height = h;
-      const bc = b.getContext('2d');
-      const ac = a.getContext('2d', { willReadFrequently: true });
-      if (!bc || !ac) return;
-      drawScaled(bc, source.bitmap, source.width, source.height, w, h);
-      scratchRef.current = ensureScratch(scratchRef.current, w * h * 4);
-      const r = renderProcessed(ac, source.bitmap, source.width, source.height, w, h,
-        paramsRef.current, scratchRef.current, 0);
-      setLiveShader(r.shader ? engineSpec(r.shader).name : null);
-    };
-
-    const vid = () => {
-      const v = hiddenVideoRef.current, b = beforeRef.current, a = afterRef.current;
-      if (!v || !b || !a || v.readyState < 2) return;
-      const t = v.currentTime, s = sig();
-      if (Math.abs(t - lastDrawRef.current.t) < 0.001 && s === lastDrawRef.current.sig) return;
-      lastDrawRef.current = { t, sig: s };
+      if (!b || !a) return;
       const { w, h } = previewDims(source);
       if (b.width !== w) { b.width = w; b.height = h; }
       if (a.width !== w) { a.width = w; a.height = h; }
       const bc = b.getContext('2d');
-      const ac = a.getContext('2d', { willReadFrequently: true });
+      const ac = a.getContext('2d');
       if (!bc || !ac) return;
-      const t0 = performance.now();
-      bc.drawImage(v, 0, 0, w, h);
-      scratchRef.current = ensureScratch(scratchRef.current, w * h * 4);
-      const r = renderProcessed(ac, v, source.width, source.height, w, h,
-        paramsRef.current, scratchRef.current, Math.floor(t * 60));
-      setLiveShader(r.shader ? engineSpec(r.shader).name : null);
-      acc += performance.now() - t0;
-      frames++;
+      drawScaled(bc, raw as CanvasImageSource, rw, rh, w, h);
+      ac.clearRect(0, 0, w, h);
+      ac.drawImage(out, 0, 0, w, h);
     };
 
-    if (source.kind === 'image') {
-      const token = ++renderToken.current;
-      const h = window.setTimeout(() => { if (token === renderToken.current) still(); }, 70);
-      return () => window.clearTimeout(h);
-    }
+    const loop = async () => {
+      while (!stop) {
+        const pipe = pipeRef.current;
+        const v = hiddenVideoRef.current;
+        if (!pipe) { await new Promise((r) => setTimeout(r, 60)); continue; }
 
-    const loop = () => {
-      vid();
-      const v = hiddenVideoRef.current;
-      if (v && !v.paused && !v.ended) {
-        setTime(v.currentTime);
-        const out = trimRef.current.out;
-        if (out > 0 && v.currentTime >= out) { v.pause(); setPlaying(false); }
+        const isVid = source.kind === 'video';
+        if (isVid && (!v || v.readyState < 2)) { await new Promise((r) => setTimeout(r, 60)); continue; }
+
+        const t = isVid ? v!.currentTime : 0;
+        const s = sig();
+        if (!isVid && s === lastSig) { await new Promise((r) => setTimeout(r, 90)); continue; }
+        if (isVid && Math.abs(t - lastT) < 0.001 && s === lastSig) {
+          await new Promise((r) => requestAnimationFrame(() => r(null)));
+          continue;
+        }
+        lastT = t; lastSig = s;
+
+        const { w, h } = previewDims(source);
+        const t0 = performance.now();
+        let raw: ImageBitmap | null = null;
+        try {
+          raw = isVid ? await createImageBitmap(v!) : await createImageBitmap(source.bitmap!);
+          if (stop) { raw.close(); break; }
+          const out = await pipe.run(raw, w, h, Math.floor(t * 60));
+          raw = null;
+          if (stop) { out.close(); break; }
+          paint(isVid ? v! : source.bitmap!, out, isVid ? source.width : source.bitmap!.width, isVid ? source.height : source.bitmap!.height);
+          out.close();
+          setLiveShader(paramsRef.current.doRestore ? engineSpec(paramsRef.current.shader).name : null);
+          acc += performance.now() - t0;
+          frames++;
+        } catch {
+          if (raw) { try { raw.close(); } catch { /* ignore */ } }
+          await new Promise((r) => setTimeout(r, 120));
+        }
+
+        if (isVid && v && !v.paused && !v.ended) {
+          setTime(v.currentTime);
+          const outPt = trimRef.current.out;
+          if (outPt > 0 && v.currentTime >= outPt) { v.pause(); setPlaying(false); }
+        }
+        const now = performance.now();
+        if (now - mark >= 1000) {
+          setRenderFps(frames); setFrameMs(frames ? acc / frames : 0);
+          frames = 0; acc = 0; mark = now;
+        }
+        await new Promise((r) => requestAnimationFrame(() => r(null)));
       }
-      const now = performance.now();
-      if (now - mark >= 1000) {
-        setRenderFps(frames); setFrameMs(frames ? acc / frames : 0);
-        frames = 0; acc = 0; mark = now;
-      }
-      raf = requestAnimationFrame(loop);
     };
-    raf = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(raf);
-  }, [source, params, previewDims]);
+    void loop();
+    return () => { stop = true; };
+  }, [source, session, params, previewDims]);
 
   /* transport */
   const seekTo = useCallback((t: number) => {
@@ -1869,7 +1400,7 @@ export default function DesktopStudioPage() {
     if (!src || src.kind !== 'video' || !v) return;
     const c = clamp(t, 0, src.duration || 0);
     try { v.currentTime = c; } catch { /* ignore */ }
-    setTime(c); lastDrawRef.current.t = -1;
+    setTime(c);
   }, []);
 
   const togglePlay = useCallback(() => {
@@ -1905,12 +1436,15 @@ export default function DesktopStudioPage() {
     window.setTimeout(finish, 1200);
   }), []);
 
-  /* OFFLINE export */
+  /* ── OFFLINE: worker prepares frame i+1 while frame i encodes ── */
   const runOffline = useCallback(async (
     src: Source, v: HTMLVideoElement, p: Params,
     inPt: number, outPt: number, w: number, h: number, bps: number,
     wc: { codec: string; codecKind: VideoCodec }, started: number
   ): Promise<{ blob: Blob; frames: number; codec: VideoCodec; notice: string | null; shader: string | null; exact: boolean } | null> => {
+    const pipe = pipeRef.current;
+    if (!pipe) return null;
+
     const span = outPt - inPt;
     const outDur = span / p.speed;
     const total = Math.max(1, Math.round(outDur * p.fps));
@@ -1919,10 +1453,8 @@ export default function DesktopStudioPage() {
     const canvas = workCanvasRef.current ?? document.createElement('canvas');
     workCanvasRef.current = canvas;
     canvas.width = w; canvas.height = h;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true, alpha: false });
+    const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) return null;
-    const scratch = ensureScratch(scratchRef.current, w * h * 4);
-    scratchRef.current = scratch;
 
     const VE = (window as unknown as {
       VideoEncoder: new (init: unknown) => {
@@ -1952,8 +1484,13 @@ export default function DesktopStudioPage() {
       latencyMode: 'quality', hardwareAcceleration: 'no-preference',
     });
 
-    setJob((j) => ({ ...j, phase: 'render', totalFrames: total, codecUsed: wc.codecKind, pathUsed: 'offline' }));
+    setJob((j) => ({
+      ...j, phase: 'render', totalFrames: total, codecUsed: wc.codecKind, pathUsed: 'offline',
+      shaderUsed: p.doRestore ? engineSpec(p.shader).name : null,
+      shaderExact: p.doRestore ? pipe.accelerated : false,
+    }));
 
+    /* audio, fully offline */
     let audioHead: Uint8Array | null = null;
     const audioDelayNs = Math.round((312 / 48000) * 1e9);
     let audioNote: string | null = null;
@@ -2023,21 +1560,18 @@ export default function DesktopStudioPage() {
 
     const keyEvery = Math.max(1, Math.round(p.fps * 2));
     let made = 0;
-    let lastShader: ShaderId | null = null;
-    let shaderExact = false;
+    let pending: { out: Promise<ImageBitmap>; index: number } | null = null;
 
-    for (let i = 0; i < total; i++) {
-      if (abortRef.current || encError) break;
-      const srcT = clamp(inPt + (i / p.fps) * p.speed, inPt, Math.max(inPt, outPt - 0.001));
-      await seekExact(v, srcT);
-      const r = renderProcessed(ctx, v, src.width, src.height, w, h, p, scratch, i);
-      lastShader = r.shader; shaderExact = r.exact;
-
-      const frame = new VF(canvas, { timestamp: i * frameUs, duration: frameUs });
-      encoder.encode(frame, { keyFrame: i % keyEvery === 0 });
+    const encodeOne = async (jobItem: { out: Promise<ImageBitmap>; index: number }) => {
+      const bmp = await jobItem.out;
+      if (abortRef.current || encError) { bmp.close(); return; }
+      ctx.clearRect(0, 0, w, h);
+      ctx.drawImage(bmp, 0, 0, w, h);
+      bmp.close();
+      const frame = new VF(canvas, { timestamp: jobItem.index * frameUs, duration: frameUs });
+      encoder.encode(frame, { keyFrame: jobItem.index % keyEvery === 0 });
       frame.close();
       made++;
-
       if (encoder.encodeQueueSize > 6) {
         await new Promise<void>((r) => {
           let settled = false;
@@ -2046,17 +1580,27 @@ export default function DesktopStudioPage() {
           window.setTimeout(done, 60);
         });
       }
-      if (i % 3 === 0 || i === total - 1) {
+      if (made % 3 === 0 || jobItem.index === total - 1) {
         setJob((j) => ({
-          ...j, stage: lastShader ? 'shader' : 'render', frames: made,
+          ...j, stage: 'shader', frames: made,
           progress: Math.round(6 + (made / total) * 76),
           renderFps: made / Math.max(0.001, (performance.now() - started) / 1000),
-          shaderUsed: lastShader ? engineSpec(lastShader).name : null,
-          shaderExact,
         }));
         await new Promise<void>((r) => window.setTimeout(r, 0));
       }
+    };
+
+    for (let i = 0; i < total; i++) {
+      if (abortRef.current || encError) break;
+      const srcT = clamp(inPt + (i / p.fps) * p.speed, inPt, Math.max(inPt, outPt - 0.001));
+      await seekExact(v, srcT);
+      const raw = await createImageBitmap(v);
+      // Submit without awaiting — the worker starts this frame immediately.
+      const out = pipe.run(raw, w, h, i);
+      if (pending) await encodeOne(pending);
+      pending = { out, index: i };
     }
+    if (pending) await encodeOne(pending);
 
     if (encError) { try { encoder.close(); } catch { /* ignore */ } throw new Error(encError); }
     if (abortRef.current) { try { encoder.close(); } catch { /* ignore */ } throw new Error('cancelled'); }
@@ -2082,22 +1626,29 @@ export default function DesktopStudioPage() {
     const notes: string[] = [];
     if (p.codec === 'av1' && wc.codecKind === 'vp9') notes.push('AV1 encoder unavailable — used VP9. VP8 and H.264 are never used.');
     if (audioNote) notes.push(audioNote);
-    if (lastShader) notes.push(`${engineSpec(lastShader).name} ran on GPU for all ${made} frames.`);
-    else if (p.doRestore) notes.push('WebGL2 unavailable — high-quality canvas resample used instead of the GPU kernel.');
+    if (p.doRestore) {
+      notes.push(pipe.accelerated
+        ? `${engineSpec(p.shader).name} ran on the GPU for all ${made} frames via the ${pipe.mode === 'worker' ? 'worker' : 'main-thread'} pipeline.`
+        : 'WebGL2 unavailable — high-quality canvas resample used instead of the GPU kernel.');
+    }
     notes.push(`Frame-exact: ${made} frames at ${p.fps} fps. Render ran at ${(made / Math.max(0.001, (performance.now() - started) / 1000)).toFixed(1)} fps; playback timing is independent of render speed.`);
     if (p.optimize && blob.size > src.file.size) notes.push(`Output exceeds source (${formatBytes(blob.size)} vs ${formatBytes(src.file.size)}). Use Target size or lower the bitrate.`);
 
     return {
       blob, frames: made, codec: wc.codecKind, notice: notes.join(' '),
-      shader: lastShader ? engineSpec(lastShader).name : null, exact: shaderExact,
+      shader: p.doRestore ? engineSpec(p.shader).name : null,
+      exact: p.doRestore ? pipe.accelerated : false,
     };
   }, [seekExact]);
 
-  /* LIVE fallback */
+  /* ── LIVE fallback ── */
   const runLive = useCallback(async (
     src: Source, v: HTMLVideoElement, p: Params,
     inPt: number, outPt: number, w: number, h: number, bps: number
   ): Promise<{ blob: Blob; frames: number; codec: VideoCodec; mime: string; notice: string | null; shader: string | null; exact: boolean }> => {
+    const pipe = pipeRef.current;
+    if (!pipe) throw new Error('Pipeline unavailable.');
+
     let picked = probeRecorder(p.codec, p.audio);
     let audioDropped = false;
     if (!picked && p.audio) { picked = probeRecorder(p.codec, false); audioDropped = !!picked; }
@@ -2107,10 +1658,8 @@ export default function DesktopStudioPage() {
     const canvas = workCanvasRef.current ?? document.createElement('canvas');
     workCanvasRef.current = canvas;
     canvas.width = w; canvas.height = h;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true, alpha: false });
+    const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) throw new Error('Canvas unavailable.');
-    const scratch = ensureScratch(scratchRef.current, w * h * 4);
-    scratchRef.current = scratch;
 
     let audioTracks: MediaStreamTrack[] = [];
     let dest: MediaStreamAudioDestinationNode | null = null;
@@ -2138,46 +1687,62 @@ export default function DesktopStudioPage() {
     });
 
     await seekExact(v, inPt);
-    let lastShader: ShaderId | null = null;
-    let shaderExact = false;
     {
-      const r = renderProcessed(ctx, v, src.width, src.height, w, h, p, scratch, 0);
-      lastShader = r.shader; shaderExact = r.exact;
+      const raw = await createImageBitmap(v);
+      const out = await pipe.run(raw, w, h, 0);
+      ctx.clearRect(0, 0, w, h);
+      ctx.drawImage(out, 0, 0, w, h);
+      out.close();
     }
 
-    let made = 0, mark = 0;
+    let made = 0, mark = 0, busy = false, stopped = false;
     rec.start(1000);
     v.playbackRate = p.speed;
     await v.play();
     setPlaying(true);
 
     const cleanup = () => {
+      stopped = true;
       if (dest && audioSrcRef.current) { try { audioSrcRef.current.disconnect(dest); } catch { /* ignore */ } }
       stream.getTracks().forEach((t) => { if (t.kind === 'video') t.stop(); });
     };
 
     const tick = () => {
-      if (abortRef.current) { try { rec.stop(); } catch { /* ignore */ } v.pause(); setPlaying(false); return; }
-      try {
-        const r = renderProcessed(ctx, v, src.width, src.height, w, h, paramsRef.current, scratch, made);
-        lastShader = r.shader; shaderExact = r.exact;
-        made++;
-      } catch { /* keep last frame */ }
+      if (abortRef.current || stopped) {
+        try { rec.stop(); } catch { /* ignore */ }
+        v.pause(); setPlaying(false); return;
+      }
+      if (!busy) {
+        busy = true;
+        void (async () => {
+          try {
+            const raw = await createImageBitmap(v);
+            const out = await pipe.run(raw, w, h, made);
+            if (!stopped && !abortRef.current) {
+              ctx.clearRect(0, 0, w, h);
+              ctx.drawImage(out, 0, 0, w, h);
+              made++;
+            }
+            out.close();
+          } catch { /* keep last frame */ }
+          busy = false;
+        })();
+      }
       setTime(v.currentTime);
       const now = performance.now();
       if (now - mark > 200) {
         mark = now;
         const ratio = clamp((v.currentTime - inPt) / span, 0, 1);
         setJob((j) => ({
-          ...j, stage: lastShader ? 'shader' : 'capture', frames: made,
-          progress: Math.round(6 + ratio * 88),
-          shaderUsed: lastShader ? engineSpec(lastShader).name : null, shaderExact,
+          ...j, stage: 'shader', frames: made, progress: Math.round(6 + ratio * 88),
+          shaderUsed: p.doRestore ? engineSpec(p.shader).name : null,
+          shaderExact: p.doRestore ? pipe.accelerated : false,
         }));
       }
       if (v.ended || v.currentTime >= outPt - 0.005) {
         v.pause(); setPlaying(false);
         setJob((j) => ({ ...j, stage: 'encode', progress: 95 }));
-        window.setTimeout(() => { try { rec.stop(); } catch { /* ignore */ } }, 200);
+        window.setTimeout(() => { try { rec.stop(); } catch { /* ignore */ } }, 220);
         return;
       }
       liveRafRef.current = requestAnimationFrame(tick);
@@ -2195,14 +1760,18 @@ export default function DesktopStudioPage() {
       if (achieved < p.fps * 0.85) {
         notes.push(`Live capture produced ${achieved.toFixed(1)} unique fps against a ${p.fps} fps target, so some frames repeat. Switch Export path to Offline for frame-exact smoothness.`);
       }
-      if (lastShader) notes.push(`${engineSpec(lastShader).name} ran on GPU during capture.`);
-      else if (p.doRestore) notes.push('WebGL2 unavailable — canvas resample used during capture.');
+      if (p.doRestore) {
+        notes.push(pipe.accelerated
+          ? `${engineSpec(p.shader).name} ran on the GPU during capture.`
+          : 'WebGL2 unavailable — canvas resample used during capture.');
+      }
       if (audioDropped || (p.audio && !audioTracks.length)) notes.push('Exported without audio.');
       if (p.optimize && blob.size > src.file.size) notes.push('Output exceeds source — lower the bitrate or use Target size.');
       return {
         blob, frames: made, codec: codecUsed, mime: picked.mime,
         notice: notes.length ? notes.join(' ') : null,
-        shader: lastShader ? engineSpec(lastShader).name : null, exact: shaderExact,
+        shader: p.doRestore ? engineSpec(p.shader).name : null,
+        exact: p.doRestore ? pipe.accelerated : false,
       };
     } finally {
       cleanup();
@@ -2210,7 +1779,7 @@ export default function DesktopStudioPage() {
     }
   }, [ensureAudioGraph, seekExact]);
 
-  /* video orchestrator */
+  /* ── video orchestrator ── */
   const runVideo = useCallback(async () => {
     const src = sourceRef.current, v = hiddenVideoRef.current;
     if (!src || src.kind !== 'video' || !v || job.status === 'running') return;
@@ -2320,10 +1889,11 @@ export default function DesktopStudioPage() {
     }
   }, [job.status, runOffline, runLive, sfx, toast]);
 
-  /* still pipeline */
+  /* ── still pipeline ── */
   const runImage = useCallback(async () => {
     const src = sourceRef.current;
-    if (!src || src.kind !== 'image' || !src.bitmap || job.status === 'running') return;
+    const pipe = pipeRef.current;
+    if (!src || src.kind !== 'image' || !src.bitmap || !pipe || job.status === 'running') return;
     abortRef.current = false;
     const started = performance.now();
     if (jobTimer.current) window.clearInterval(jobTimer.current);
@@ -2350,14 +1920,22 @@ export default function DesktopStudioPage() {
       const work = workCanvasRef.current ?? document.createElement('canvas');
       workCanvasRef.current = work;
       work.width = tw; work.height = th;
-      const wctx = work.getContext('2d', { willReadFrequently: true });
+      const wctx = work.getContext('2d');
       if (!wctx) throw new Error('Canvas context unavailable.');
-      scratchRef.current = ensureScratch(scratchRef.current, tw * th * 4);
 
-      const r = renderProcessed(wctx, src.bitmap, src.width, src.height, tw, th, p, scratchRef.current, 0);
+      const raw = await createImageBitmap(src.bitmap);
+      const out = await pipe.run(raw, tw, th, 0);
+      if (abortRef.current) { out.close(); throw new Error('cancelled'); }
+      wctx.clearRect(0, 0, tw, th);
+      wctx.drawImage(out, 0, 0, tw, th);
+      out.close();
+
       const notes: string[] = [];
-      if (r.shader) notes.push(`${engineSpec(r.shader).name} ran on GPU.`);
-      else if (p.doRestore) notes.push('WebGL2 unavailable — canvas resample used.');
+      if (p.doRestore) {
+        notes.push(pipe.accelerated
+          ? `${engineSpec(p.shader).name} ran on the GPU via the ${pipe.mode === 'worker' ? 'worker' : 'main-thread'} pipeline.`
+          : 'WebGL2 unavailable — canvas resample used.');
+      }
 
       stage('encode', 90); await yieldF();
       const mime = p.format === 'png' ? 'image/png' : p.format === 'jpeg' ? 'image/jpeg' : 'image/webp';
@@ -2380,7 +1958,7 @@ export default function DesktopStudioPage() {
       tc.width = Math.max(1, Math.round(tw * ts)); tc.height = Math.max(1, Math.round(th * ts));
       tc.getContext('2d')?.drawImage(work, 0, 0, tc.width, tc.height);
 
-      const shaderName = r.shader ? engineSpec(r.shader).name : null;
+      const shaderName = p.doRestore ? engineSpec(p.shader).name : null;
       setHistory((h) => [{
         id: `${Date.now()}`, name: src.file.name, at: Date.now(),
         thumb: tc.toDataURL('image/jpeg', 0.6), params: { ...p, quality: usedQ },
@@ -2393,7 +1971,7 @@ export default function DesktopStudioPage() {
         status: 'done', phase: 'complete', stage: 'encode', progress: 100,
         elapsed: performance.now() - started, error: null,
         notice: notes.length ? notes.join(' ') : null,
-        shaderUsed: shaderName, shaderExact: r.exact,
+        shaderUsed: shaderName, shaderExact: p.doRestore ? pipe.accelerated : false,
         codecUsed: null, pathUsed: null, outW: tw, outH: th, outBytes: blob.size,
         url, kind: 'image', mime, frames: 1, totalFrames: 1, renderFps: 0,
       });
@@ -2423,10 +2001,10 @@ export default function DesktopStudioPage() {
     if (liveRafRef.current) cancelAnimationFrame(liveRafRef.current);
   }, []);
 
-  /* shader-driven frame grab from the playhead */
   const saveFrame = useCallback(async () => {
     const src = sourceRef.current, v = hiddenVideoRef.current;
-    if (!src || src.kind !== 'video' || !v) return;
+    const pipe = pipeRef.current;
+    if (!src || src.kind !== 'video' || !v || !pipe) return;
     v.pause(); setPlaying(false);
     const p = paramsRef.current;
     try {
@@ -2437,19 +2015,22 @@ export default function DesktopStudioPage() {
       const c = workCanvasRef.current ?? document.createElement('canvas');
       workCanvasRef.current = c;
       c.width = tw; c.height = th;
-      const cx = c.getContext('2d', { willReadFrequently: true });
+      const cx = c.getContext('2d');
       if (!cx) throw new Error('Canvas unavailable.');
-      scratchRef.current = ensureScratch(scratchRef.current, tw * th * 4);
-      const r = renderProcessed(cx, v, src.width, src.height, tw, th, p, scratchRef.current, Math.floor(v.currentTime * 60));
+      const raw = await createImageBitmap(v);
+      const out = await pipe.run(raw, tw, th, Math.floor(v.currentTime * 60));
+      cx.clearRect(0, 0, tw, th);
+      cx.drawImage(out, 0, 0, tw, th);
+      out.close();
       const blob = await canvasToBlob(c, 'image/png', 1);
       if (resultUrlRef.current) URL.revokeObjectURL(resultUrlRef.current);
       const url = URL.createObjectURL(blob);
       resultUrlRef.current = url;
-      const name = r.shader ? engineSpec(r.shader).name : 'canvas resample';
+      const name = p.doRestore ? engineSpec(p.shader).name : 'canvas resample';
       setJob((j) => ({
         ...j, status: 'done', phase: 'complete', kind: 'image', url, outBytes: blob.size,
         mime: 'image/png', outW: tw, outH: th, codecUsed: null, pathUsed: null,
-        shaderUsed: r.shader ? name : null, shaderExact: r.exact,
+        shaderUsed: p.doRestore ? name : null, shaderExact: p.doRestore ? pipe.accelerated : false,
         notice: `Frame at ${formatTime(v.currentTime)} restored with ${name} at ${tw}×${th}.`,
       }));
       sfx.success(); toast(`Frame saved · ${name} · ${tw}×${th}`, 'ok');
@@ -2483,7 +2064,8 @@ export default function DesktopStudioPage() {
     if (sharpenInChain && params.sharpen > 0) parts.push(`cas=${((params.sharpen / 100) * 0.8).toFixed(2)}`);
     if (params.grain > 0) parts.push(`noise=alls=${Math.round((params.grain / 100) * 14)}:allf=t`);
 
-    const up = params.shader === 'robidoux' ? 'ewa_robidoux' : 'ewa_lanczos';
+    const up = params.shader === 'robidoux' ? 'ewa_robidoux'
+      : params.shader === 'robidouxsharp' ? 'ewa_robidouxsharp' : 'ewa_lanczossharp';
     if (src?.kind === 'video') {
       const t = targetDims(src, params);
       parts.unshift(params.doRestore
@@ -2693,7 +2275,7 @@ export default function DesktopStudioPage() {
           onSession={(s) => { setSession(s); toast(`Welcome, ${s.email}`, 'ok'); }}
           sfx={sfx} muted={muted} onMute={() => setMuted((m) => !m)}
           standalone={standalone} installReady={!!installEvt} onInstall={doInstall}
-          caps={caps} shaders={gpuShaders}
+          caps={caps} shaders={pipeAccel}
         />
       </>
     );
@@ -2725,13 +2307,16 @@ export default function DesktopStudioPage() {
           </span>
         </div>
         <div className="ml-1 hidden items-center gap-1.5 sm:flex">
-          <Chip tone={params.doRestore ? (gpuShaders ? 'lime' : 'amber') : 'neutral'}>
+          <Chip tone={params.doRestore ? (pipeAccel ? 'lime' : 'amber') : 'neutral'}>
             <IcoLayers size={10} /> {params.doRestore ? activeEngine.name.toUpperCase() : 'BYPASS'}
           </Chip>
-          <Chip tone={params.exportMode === 'offline' ? 'cyan' : 'amber'}>
+          <Chip tone={pipeMode === 'worker' ? 'cyan' : 'neutral'}>
+            <IcoWorker size={10} /> {pipeMode === 'worker' ? 'WORKER' : 'MAIN'}
+          </Chip>
+          <Chip tone={params.exportMode === 'offline' ? 'violet' : 'amber'}>
             <IcoClock size={10} /> {params.exportMode === 'offline' ? 'EXACT' : 'LIVE'}
           </Chip>
-          {source ? <Chip tone={isVideo ? 'violet' : 'orange'}>{isVideo ? <IcoFilm size={10} /> : <IcoImage size={10} />}{isVideo ? 'VIDEO' : 'STILL'}</Chip> : null}
+          {source ? <Chip tone={isVideo ? 'orange' : 'cyan'}>{isVideo ? <IcoFilm size={10} /> : <IcoImage size={10} />}{isVideo ? 'VIDEO' : 'STILL'}</Chip> : null}
         </div>
 
         {!wide ? (
@@ -2818,7 +2403,8 @@ export default function DesktopStudioPage() {
             <Panel title="Capability" icon={<IcoChip size={13} />}>
               <div className="space-y-2.5">
                 {[
-                  ['WebGL2 kernels', gpuShaders ? 'compiled' : 'absent', gpuShaders],
+                  ['Frame pipeline', pipeMode === 'worker' ? 'worker · offscreen' : 'main thread', pipeMode === 'worker'],
+                  ['WebGL2 kernels', pipeAccel ? 'compiled' : 'absent', pipeAccel],
                   ['WebCodecs', caps.webcodecs ? 'available' : 'absent', caps.webcodecs],
                   ['AV1 recorder', caps.av1 ?? 'absent', !!caps.av1],
                   ['VP9 recorder', caps.vp9 ? 'ready' : 'absent', !!caps.vp9],
@@ -2841,7 +2427,7 @@ export default function DesktopStudioPage() {
                 </div>
                 {liveShader ? (
                   <p className="rounded-lg border border-[#a3e635]/30 bg-[#a3e635]/[.07] px-2 py-1.5 text-[10px] leading-snug text-[#bef264]">
-                    Preview is running <strong>{liveShader}</strong> on the GPU — export uses the identical kernel.
+                    Preview is running <strong>{liveShader}</strong> through the {pipeMode === 'worker' ? 'worker' : 'main-thread'} pipeline — export uses the identical kernel.
                   </p>
                 ) : params.doRestore ? (
                   <p className="rounded-lg border border-[#fbbf24]/30 bg-[#fbbf24]/[.08] px-2 py-1.5 text-[10px] leading-snug text-[#fcd34d]">
@@ -3025,9 +2611,9 @@ export default function DesktopStudioPage() {
                     </div>
                     <h2 className="text-[19px] font-semibold tracking-tight">Drop a clip or a frame</h2>
                     <p className="mx-auto mt-2 max-w-md text-[12.5px] leading-relaxed text-[#8d7566]">
-                      RobidouxSharp, Robidoux and FSR run on your GPU and are applied identically in preview
-                      and export. Offline rendering stamps every frame at your exact rate, so heavy
-                      kernels never cause stutter. AV1 first, VP9 fallback, Opus audio.
+                      RobidouxSharp, Robidoux and FSR run on your GPU inside a Worker and are applied
+                      identically in preview and export. Offline rendering stamps every frame at your
+                      exact rate, so heavy kernels never cause stutter. AV1 first, VP9 fallback, Opus audio.
                     </p>
                     <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
                       <button type="button" onClick={() => inputRef.current?.click()}
@@ -3186,7 +2772,7 @@ export default function DesktopStudioPage() {
         {showRight ? (
           <aside className="rx-scroll flex w-full shrink-0 flex-col gap-3 overflow-y-auto border-l border-white/[.06] p-3 lg:w-[330px]">
             <Panel title="Kernel" icon={<IcoLayers size={13} />}
-              right={<Chip tone={params.doRestore ? (gpuShaders ? 'lime' : 'amber') : 'neutral'}>{params.doRestore ? 'ACTIVE' : 'BYPASS'}</Chip>}>
+              right={<Chip tone={params.doRestore ? (pipeAccel ? 'lime' : 'amber') : 'neutral'}>{params.doRestore ? 'ACTIVE' : 'BYPASS'}</Chip>}>
               <div className="space-y-3">
                 <div className="grid grid-cols-2 gap-1.5">
                   <button type="button" onClick={() => { patch({ doRestore: false }); sfx.select(); }}
@@ -3206,7 +2792,7 @@ export default function DesktopStudioPage() {
                 </div>
                 <Segmented label="Kernel · 1 2 3" value={params.shader} accent={activeEngine.accent}
                   disabled={!params.doRestore}
-                  options={SHADERS.map((s) => ({ v: s.id as ShaderId, l: s.id === 'fsr' ? 'FSR' : s.id === 'robidouxsharp' ? 'RobidouxSharp' : 'Robidoux' }))}
+                  options={SHADERS.map((s) => ({ v: s.id as ShaderId, l: s.id === 'fsr' ? 'FSR' : s.id === 'robidouxsharp' ? 'R.Sharp' : 'Robidoux' }))}
                   onChange={(v) => pickEngine(v)} />
                 <p className="text-[10px] leading-snug text-[#6d5a4e]">{activeEngine.detail}</p>
                 <Slider label="Antiringing" value={params.antiring} min={0} max={100} unit="%" accent="#22d3ee"
@@ -3431,7 +3017,7 @@ export default function DesktopStudioPage() {
                   {job.shaderUsed ? <p className="text-[10px] leading-snug text-[#c9b3a3]">Kernel: <strong>{job.shaderUsed}</strong></p> : null}
                   {job.pathUsed === 'offline' ? (
                     <p className="text-[10px] leading-snug text-[#8d7566]">
-                      Rendering slower than playback is expected and harmless — timestamps are written per frame, not from the clock.
+                      The worker prepares the next frame while this one encodes. Rendering slower than playback is expected and harmless.
                     </p>
                   ) : null}
                 </div>
@@ -3460,6 +3046,8 @@ export default function DesktopStudioPage() {
         ) : null}
         <span className="ml-auto hidden items-center gap-2.5 md:flex">
           <span>{params.doRestore ? activeEngine.name : 'bypass'}</span>
+          <span className="h-3 w-px bg-white/10" />
+          <span>{pipeMode === 'worker' ? 'WORKER' : 'MAIN'}</span>
           <span className="h-3 w-px bg-white/10" />
           <span>{isVideo ? `${params.codec.toUpperCase()} ${params.fps}fps` : `${params.scale}×`}</span>
           <span className="h-3 w-px bg-white/10" />
@@ -3507,18 +3095,19 @@ export default function DesktopStudioPage() {
               ))}
             </div>
             <div className="mt-4 space-y-2">
-              <div className="rounded-lg border border-[#c084fc]/25 bg-[#c084fc]/[.06] p-3">
-                <p className="text-[11px] leading-snug text-[#d8b4fe]">
-                  <strong>Shaders carry restoration.</strong> RobidouxSharp, Robidoux and FSR are real WebGL2 kernels
-                  compiled in this page. Real-ESRGAN and Real-CUGAN hold the two neural slots as placeholders
-                  until weights ship — no model download is required today.
+              <div className="rounded-lg border border-[#22d3ee]/25 bg-[#22d3ee]/[.06] p-3">
+                <p className="text-[11px] leading-snug text-[#67e8f9]">
+                  <strong>Frames render off the main thread.</strong> A Worker holds an OffscreenCanvas and
+                  the WebGL2 kernels. Frame <code className="font-mono">i+1</code> is submitted before frame{' '}
+                  <code className="font-mono">i</code> is awaited, so processing and encoding overlap. If the
+                  worker or OffscreenCanvas is unavailable the identical processor runs on the main thread.
                 </p>
               </div>
               <div className="rounded-lg border border-[#a3e635]/25 bg-[#a3e635]/[.06] p-3">
                 <p className="text-[11px] leading-snug text-[#bef264]">
-                  <strong>One dispatch point.</strong> Preview, offline encoder and live recorder all call the
-                  same <code className="font-mono">renderProcessed()</code>. Offline hands each frame to
-                  VideoEncoder with timestamp <code className="font-mono">i / fps</code>, so render speed
+                  <strong>Why offline is smooth:</strong> MediaRecorder samples the canvas on a wall clock,
+                  so slow kernels make it capture the same frame twice. Offline hands each frame to
+                  VideoEncoder with timestamp <code className="font-mono">i / fps</code> — render speed
                   cannot affect playback timing.
                 </p>
               </div>
