@@ -21,6 +21,8 @@ export type PipelineStats = {
   seekMs: number;
 };
 
+export type FrameResult = { canvas: HTMLCanvasElement; exact: boolean };
+
 export class DecodePool {
   private els: HTMLVideoElement[] = [];
   private ready: Promise<void>[] = [];
@@ -72,7 +74,9 @@ export class DecodePool {
 
   prime(t: number) {
     const v = this.els[this.rr % this.els.length];
-    try { if (Math.abs(v.currentTime - t) > 0.0005) v.currentTime = t; } catch { /* ignore */ }
+    try {
+      if (Math.abs(v.currentTime - t) > 0.0005) v.currentTime = t;
+    } catch { /* ignore */ }
   }
 
   dispose(keep?: HTMLVideoElement | null) {
@@ -103,18 +107,13 @@ class Governor {
     return { ...p, grain: 0, denoise: 0, deband: Math.min(p.deband, 6) };
   }
   get ms() { return this.ema; }
-  reset(budget: number) { this.budget = budget; this.ema = 0; this.n = 0; this.shed = 0; }
+  reset(budget: number) {
+    this.budget = budget;
+    this.ema = 0;
+    this.n = 0;
+    this.shed = 0;
+  }
 }
-
-export type FrameResult = { canvas: HTMLCanvasElement; exact: boolean };
-
-export type StudioPipeline = {
-  stats: PipelineStats;
-  setBudget: (fps: number) => void;
-  render: (
-    src: TexImageSource, sw: number, sh: number, dw: number, dh: number, seed: number
-  ) => FrameResult | null;
-};
 
 export function useStudioPipeline(params: ChainParams, fps: number, active: boolean) {
   const engineRef = useRef<StudioEngine | null>(null);
@@ -136,7 +135,9 @@ export function useStudioPipeline(params: ChainParams, fps: number, active: bool
     return () => { e.dispose(); engineRef.current = null; };
   }, [active]);
 
-  useEffect(() => { govRef.current.reset(1000 / Math.max(1, fps)); }, [fps]);
+  useEffect(() => {
+    govRef.current.reset(1000 / clamp(fps, 1, 120));
+  }, [fps]);
 
   useEffect(() => {
     if (!active) return;
@@ -156,7 +157,7 @@ export function useStudioPipeline(params: ChainParams, fps: number, active: bool
   }, [active]);
 
   const render = useCallback((
-    src: TexImageSource, sw: number, sh: number, dw: number, dh: number, seed: number
+    src: CanvasImageSource, sw: number, sh: number, dw: number, dh: number, seed: number
   ): FrameResult | null => {
     const e = engineRef.current;
     if (!e) return null;
@@ -168,7 +169,6 @@ export function useStudioPipeline(params: ChainParams, fps: number, active: bool
   }, []);
 
   const noteSeek = useCallback((ms: number) => { seekRef.current = ms; }, []);
-  const setBudget = useCallback((f: number) => govRef.current.reset(1000 / clamp(f, 1, 120)), []);
 
-  return { stats, render, noteSeek, setBudget, engineRef };
+  return { stats, render, noteSeek };
 }

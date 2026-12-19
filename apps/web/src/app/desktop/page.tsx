@@ -19,8 +19,9 @@ const API_BASE = (
 ).trim().replace(/\/+$/, '');
 
 const SESSION_KEY = 'rx_studio_session';
-const PARAMS_KEY = 'rx_studio_params_v8';
+const PARAMS_KEY = 'rx_studio_params_v9';
 const VIEW_KEY = 'rx_studio_view';
+const ADVISORY_BYTES = 2 * 1024 * 1024 * 1024;
 
 type NeuralId = 'esrgan' | 'cugan';
 type EngineId = ShaderId | NeuralId;
@@ -69,22 +70,31 @@ const ENGINES: readonly EngineSpec[] = [
 ];
 
 const SHADERS = ENGINES.filter((e) => e.live);
+const DEFAULT_SHADER: ShaderId = 'fsr';
 const engineSpec = (id: EngineId) => ENGINES.find((e) => e.id === id) ?? ENGINES[0];
 const isShaderId = (v: unknown): v is ShaderId =>
   v === 'robidouxsharp' || v === 'robidoux' || v === 'fsr';
 
 type Params = ChainParams & {
   scale: 1 | 2 | 4;
-  format: 'png' | 'jpeg' | 'webp'; quality: number; optimize: boolean;
-  codec: VideoCodec; fps: 12 | 24 | 30 | 48 | 60;
-  bitrate: number; resolution: Resolution; maxSide: number;
+  format: 'png' | 'jpeg' | 'webp';
+  quality: number;
+  optimize: boolean;
+  codec: VideoCodec;
+  fps: 12 | 24 | 30 | 48 | 60;
+  bitrate: number;
+  resolution: Resolution;
+  maxSide: number;
   speed: 0.5 | 1 | 1.5 | 2;
-  audio: boolean; monitor: boolean; decodeLanes: number;
-  exportMode: ExportMode; qualityMode: QualityMode;
+  audio: boolean;
+  monitor: boolean;
+  decodeLanes: number;
+  exportMode: ExportMode;
+  qualityMode: QualityMode;
 };
 
 const DEFAULTS: Params = {
-  shader: 'fsr', doRestore: true, antiring: 70,
+  shader: DEFAULT_SHADER, doRestore: true, antiring: 70,
   denoise: 0, deband: 8, contrast: 2, saturation: 2, sharpen: 18, grain: 0,
   scale: 2, format: 'webp', quality: 88, optimize: true,
   codec: 'av1', fps: 30, bitrate: 6, resolution: 720, maxSide: 1920,
@@ -124,7 +134,7 @@ type Job = {
   outW: number; outH: number; bytes: number; url: string | null;
   kind: MediaKind | null; frames: number; total: number; renderFps: number;
 };
-const IDLE_JOB: Job = {
+const IDLE: Job = {
   status: 'idle', stage: '', progress: 0, elapsed: 0, error: null, notice: null,
   shaderUsed: null, exact: false, codec: null, path: null,
   outW: 0, outH: 0, bytes: 0, url: null, kind: null, frames: 0, total: 0, renderFps: 0,
@@ -136,7 +146,9 @@ function readJSON<T>(key: string, fb: T): T {
     const raw = localStorage.getItem(key);
     if (!raw) return fb;
     const p = JSON.parse(raw);
-    if (p && typeof p === 'object' && !Array.isArray(p)) return { ...(fb as object), ...(p as object) } as T;
+    if (p && typeof p === 'object' && !Array.isArray(p)) {
+      return { ...(fb as object), ...(p as object) } as T;
+    }
     return fb;
   } catch { return fb; }
 }
@@ -167,7 +179,8 @@ class Sfx {
     if (typeof window === 'undefined') return null;
     try {
       if (!this.ctx) {
-        const C = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        const C = window.AudioContext
+          || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
         if (!C) return null;
         this.ctx = new C();
       }
@@ -177,22 +190,32 @@ class Sfx {
   }
   tone(f: number, d = 0.07, t: OscillatorType = 'sine', g = 0.022) {
     if (this.muted) return;
-    const c = this.ensure(); if (!c) return;
+    const c = this.ensure();
+    if (!c) return;
     const now = c.currentTime;
     const o = c.createOscillator();
     const gain = c.createGain();
-    o.type = t; o.frequency.setValueAtTime(f, now);
+    o.type = t;
+    o.frequency.setValueAtTime(f, now);
     gain.gain.setValueAtTime(0.0001, now);
     gain.gain.linearRampToValueAtTime(g, now + 0.008);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + d);
-    o.connect(gain); gain.connect(c.destination);
-    o.start(now); o.stop(now + d + 0.03);
+    o.connect(gain);
+    gain.connect(c.destination);
+    o.start(now);
+    o.stop(now + d + 0.03);
   }
   tick() { this.tone(1180, 0.03, 'square', 0.009); }
   select() { this.tone(660, 0.07, 'triangle', 0.019); }
   open() { this.tone(392, 0.08); setTimeout(() => this.tone(587, 0.09, 'sine', 0.017), 55); }
-  success() { [523, 659, 784, 1046].forEach((f, i) => setTimeout(() => this.tone(f, 0.22, 'triangle', 0.018), i * 72)); }
-  fail() { this.tone(196, 0.2, 'sawtooth', 0.016); setTimeout(() => this.tone(147, 0.26, 'sine', 0.016), 85); }
+  success() {
+    [523, 659, 784, 1046].forEach((f, i) =>
+      setTimeout(() => this.tone(f, 0.22, 'triangle', 0.018), i * 72));
+  }
+  fail() {
+    this.tone(196, 0.2, 'sawtooth', 0.016);
+    setTimeout(() => this.tone(147, 0.26, 'sine', 0.016), 85);
+  }
   close() { this.ctx?.close().catch(() => undefined); this.ctx = null; }
 }
 
@@ -202,7 +225,9 @@ const svg = (path: React.ReactNode) =>
   function Icon({ size = 16 }: { size?: number }) {
     return (
       <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
-        strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{path}</svg>
+        strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        {path}
+      </svg>
     );
   };
 
@@ -251,8 +276,12 @@ const TONES: Record<string, string> = {
   amber: 'border-[#fbbf24]/40 bg-[#fbbf24]/12 text-[#fcd34d]',
 };
 
-function Chip({ children, tone = 'neutral' }: { children: React.ReactNode; tone?: keyof typeof TONES }) {
-  return <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-[3px] text-[10px] font-medium tracking-wide ${TONES[tone]}`}>{children}</span>;
+function Chip({ children, tone = 'neutral' }: { children: React.ReactNode; tone?: string }) {
+  return (
+    <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-[3px] text-[10px] font-medium tracking-wide ${TONES[tone] ?? TONES.neutral}`}>
+      {children}
+    </span>
+  );
 }
 
 function Panel({ title, icon, right, children }: {
@@ -319,7 +348,8 @@ function Segmented<T extends string | number>({ label, value, options, onChange,
           return (
             <button key={String(o.v)} type="button" disabled={disabled} onClick={() => onChange(o.v)}
               className="rounded-lg border py-1.5 font-mono text-[10.5px] transition"
-              style={on ? { borderColor: `${accent}80`, background: `${accent}1f`, color: accent }
+              style={on
+                ? { borderColor: `${accent}80`, background: `${accent}1f`, color: accent }
                 : { borderColor: 'rgba(255,255,255,.07)', background: 'rgba(255,255,255,.02)', color: '#8d7566' }}>
               {o.l}
             </button>
@@ -346,50 +376,69 @@ function Meter({ value, accent, label, muted }: { value: number; accent: string;
 function Ambient() {
   const ref = useRef<HTMLCanvasElement | null>(null);
   useEffect(() => {
-    const c = ref.current; if (!c) return;
-    const ctx = c.getContext('2d'); if (!ctx) return;
-    let raf = 0, t = 0;
+    const c = ref.current;
+    if (!c) return;
+    const ctx = c.getContext('2d');
+    if (!ctx) return;
+    let raf = 0;
+    let t = 0;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const dots = Array.from({ length: 46 }, () => ({
       x: Math.random(), y: Math.random(), s: 0.25 + Math.random() * 0.9,
       r: 0.6 + Math.random() * 1.8, h: Math.random(),
     }));
     const resize = () => {
-      const w = c.clientWidth || 1, h = c.clientHeight || 1;
-      c.width = Math.round(w * dpr); c.height = Math.round(h * dpr);
+      const w = c.clientWidth || 1;
+      const h = c.clientHeight || 1;
+      c.width = Math.round(w * dpr);
+      c.height = Math.round(h * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
     resize();
-    const ro = new ResizeObserver(resize); ro.observe(c);
+    const ro = new ResizeObserver(resize);
+    ro.observe(c);
     const hues = ['249,115,22', '192,132,252', '34,211,238', '232,121,249', '163,230,53'];
     const draw = () => {
-      const w = c.clientWidth || 1, h = c.clientHeight || 1;
+      const w = c.clientWidth || 1;
+      const h = c.clientHeight || 1;
       t += 0.004;
       ctx.clearRect(0, 0, w, h);
       for (let l = 0; l < 4; l++) {
         ctx.beginPath();
-        const amp = 22 + l * 15, yb = h * (0.3 + l * 0.15);
+        const amp = 22 + l * 15;
+        const yb = h * (0.3 + l * 0.15);
         for (let x = 0; x <= w; x += 8) {
           const y = yb + Math.sin(x * 0.0055 + t * (1 + l * 0.35) + l) * amp
             + Math.sin(x * 0.013 - t * 0.7) * (amp * 0.32);
           if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
         }
         ctx.strokeStyle = `rgba(${hues[l % hues.length]},0.16)`;
-        ctx.lineWidth = 1.1; ctx.stroke();
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
       }
       for (const d of dots) {
-        d.x += d.s * 0.0004; if (d.x > 1.05) d.x = -0.05;
-        const px = d.x * w, py = (d.y + Math.sin(t * 0.6 + d.h * 9) * 0.014) * h;
-        ctx.beginPath(); ctx.arc(px, py, d.r, 0, Math.PI * 2);
+        d.x += d.s * 0.0004;
+        if (d.x > 1.05) d.x = -0.05;
+        const px = d.x * w;
+        const py = (d.y + Math.sin(t * 0.6 + d.h * 9) * 0.014) * h;
+        ctx.beginPath();
+        ctx.arc(px, py, d.r, 0, Math.PI * 2);
         ctx.fillStyle = `rgba(${hues[Math.floor(d.h * hues.length) % hues.length]},0.42)`;
         ctx.fill();
       }
       raf = requestAnimationFrame(draw);
     };
     raf = requestAnimationFrame(draw);
-    const onVis = () => { cancelAnimationFrame(raf); if (!document.hidden) raf = requestAnimationFrame(draw); };
+    const onVis = () => {
+      cancelAnimationFrame(raf);
+      if (!document.hidden) raf = requestAnimationFrame(draw);
+    };
     document.addEventListener('visibilitychange', onVis);
-    return () => { cancelAnimationFrame(raf); ro.disconnect(); document.removeEventListener('visibilitychange', onVis); };
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+      document.removeEventListener('visibilitychange', onVis);
+    };
   }, []);
   return <canvas ref={ref} className="absolute inset-0 h-full w-full" />;
 }
@@ -408,8 +457,14 @@ function LockScreen({ onSession, sfx, muted, onMute, installEvt, onInstall, stan
   const [locked, setLocked] = useState<Tier | null>(null);
 
   const signIn = async (e: React.FormEvent) => {
-    e.preventDefault(); setErr(null); setLocked(null);
-    if (!email.trim() || !password) { setErr('Enter your account email and password.'); sfx.fail(); return; }
+    e.preventDefault();
+    setErr(null);
+    setLocked(null);
+    if (!email.trim() || !password) {
+      setErr('Enter your account email and password.');
+      sfx.fail();
+      return;
+    }
     setBusy(true);
     try {
       const res = await fetch(`${API_BASE}/api/auth/login`, {
@@ -455,7 +510,9 @@ function LockScreen({ onSession, sfx, muted, onMute, installEvt, onInstall, stan
           <span className="h-2.5 w-2.5 rounded-full bg-[#fbbf24]/80" />
           <span className="h-2.5 w-2.5 rounded-full bg-[#a3e635]/80" />
         </div>
-        <span className="ml-1 text-[12px] font-semibold tracking-tight">Reagan<span className="text-[#c084fc]">XS</span> Studio</span>
+        <span className="ml-1 text-[12px] font-semibold tracking-tight">
+          Reagan<span className="text-[#c084fc]">XS</span> Studio
+        </span>
         <Chip tone="lime"><ILayers size={10} /> GPU KERNELS</Chip>
         <div className="ml-auto flex items-center gap-2">
           {installEvt && !standalone ? (
@@ -464,7 +521,8 @@ function LockScreen({ onSession, sfx, muted, onMute, installEvt, onInstall, stan
               <IInstall size={13} /> Install
             </button>
           ) : null}
-          <button type="button" onClick={onMute} aria-label={muted ? 'Unmute interface sound' : 'Mute interface sound'}
+          <button type="button" onClick={onMute}
+            aria-label={muted ? 'Unmute interface sound' : 'Mute interface sound'}
             className={`rounded-lg border p-1.5 transition ${muted ? 'border-white/10 bg-white/[.03] text-[#8d7566]' : 'border-[#22d3ee]/40 bg-[#22d3ee]/10 text-[#67e8f9]'}`}>
             {muted ? <IMute size={14} /> : <ISound size={14} />}
           </button>
@@ -479,7 +537,9 @@ function LockScreen({ onSession, sfx, muted, onMute, installEvt, onInstall, stan
               <h1 className="text-[40px] font-semibold leading-[1.05] tracking-tight sm:text-[52px]">
                 Two draw calls.
                 <br />
-                <span className="bg-gradient-to-r from-[#f97316] via-[#e879f9] to-[#22d3ee] bg-clip-text text-transparent">Zero pixel readback.</span>
+                <span className="bg-gradient-to-r from-[#f97316] via-[#e879f9] to-[#22d3ee] bg-clip-text text-transparent">
+                  Zero pixel readback.
+                </span>
               </h1>
               <p className="max-w-lg text-[15px] leading-relaxed text-[#c9b3a3]">
                 The whole restoration chain is fused into WebGL2 shaders, so the interface never
@@ -490,7 +550,8 @@ function LockScreen({ onSession, sfx, muted, onMute, installEvt, onInstall, stan
             </div>
             <div className="grid gap-2.5 sm:grid-cols-2">
               {features.map((f) => (
-                <div key={f.t} className="rounded-xl border border-white/[.07] bg-white/[.025] p-3.5 backdrop-blur-sm transition hover:border-[#f97316]/30 hover:bg-white/[.05]">
+                <div key={f.t}
+                  className="rounded-xl border border-white/[.07] bg-white/[.025] p-3.5 backdrop-blur-sm transition hover:border-[#f97316]/30 hover:bg-white/[.05]">
                   <div className="mb-1.5 flex items-center gap-2 text-[#f97316]">
                     {f.i}<span className="text-[12.5px] font-semibold text-[#f7ece4]">{f.t}</span>
                   </div>
@@ -511,7 +572,9 @@ function LockScreen({ onSession, sfx, muted, onMute, installEvt, onInstall, stan
             }} />
             <div className="relative rounded-[22px] border border-white/[.1] bg-[#1a120d]/90 p-6 backdrop-blur-2xl">
               <div className="mb-5 flex items-center gap-2.5">
-                <div className="grid h-9 w-9 place-items-center rounded-xl bg-gradient-to-br from-[#f97316] to-[#e879f9] text-black"><IBolt size={18} /></div>
+                <div className="grid h-9 w-9 place-items-center rounded-xl bg-gradient-to-br from-[#f97316] to-[#e879f9] text-black">
+                  <IBolt size={18} />
+                </div>
                 <div>
                   <h2 className="text-[15px] font-semibold leading-tight">Sign in to Studio</h2>
                   <p className="text-[11px] text-[#8d7566]">Premium or Desktop entitlement required</p>
@@ -530,13 +593,16 @@ function LockScreen({ onSession, sfx, muted, onMute, installEvt, onInstall, stan
                     onChange={(e) => setPassword(e.target.value)} placeholder="••••••••"
                     className="w-full rounded-xl border border-white/10 bg-[#120d0a] px-3.5 py-2.5 text-[13px] outline-none transition placeholder:text-[#6d5a4e] focus:border-[#c084fc]/60 focus:ring-2 focus:ring-[#c084fc]/20" />
                 </div>
-                {err ? <p className="rounded-xl border border-[#fb7185]/35 bg-[#fb7185]/10 px-3 py-2 text-[11.5px] leading-snug text-[#fda4af]">{err}</p> : null}
+                {err ? (
+                  <p className="rounded-xl border border-[#fb7185]/35 bg-[#fb7185]/10 px-3 py-2 text-[11.5px] leading-snug text-[#fda4af]">{err}</p>
+                ) : null}
                 {locked ? (
                   <div className="rounded-xl border border-[#fbbf24]/35 bg-[#fbbf24]/10 px-3 py-2.5">
                     <p className="text-[11.5px] leading-snug text-[#fcd34d]">
                       Signed in on the <strong className="uppercase">{locked}</strong> tier. Studio needs Premium or Desktop.
                     </p>
-                    <a href="/settings" className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-[#f97316] to-[#e879f9] px-3 py-1.5 text-[11px] font-semibold text-black">
+                    <a href="/settings"
+                      className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-[#f97316] to-[#e879f9] px-3 py-1.5 text-[11px] font-semibold text-black">
                       <ISpark size={12} /> Upgrade plan
                     </a>
                   </div>
@@ -588,12 +654,12 @@ export default function DesktopStudioPage() {
   const [wide, setWide] = useState(true);
   const [pane, setPane] = useState<'stage' | 'controls' | 'engines'>('stage');
   const [helpOpen, setHelpOpen] = useState(false);
-  const [toasts, setToasts] = useState<{ id: number; text: string; tone: 'ok' | 'warn' | 'info' }[]>([]);
+  const [toasts, setToasts] = useState<{ id: number; text: string; tone: string }[]>([]);
 
   const [params, setParams] = useState<Params>(DEFAULTS);
   const [view, setView] = useState<View>(DEFAULT_VIEW);
   const [source, setSource] = useState<Source | null>(null);
-  const [job, setJob] = useState<Job>(IDLE_JOB);
+  const [job, setJob] = useState<Job>(IDLE);
   const [caps, setCaps] = useState({ av1: null as string | null, vp9: null as string | null, webcodecs: false });
   const [hw, setHw] = useState({ cores: 4, memory: 8, gpu: 'Detecting…' });
   const [clock, setClock] = useState('');
@@ -642,7 +708,7 @@ export default function DesktopStudioPage() {
 
   const { stats, render, noteSeek } = useStudioPipeline(chain, params.fps, !!session);
 
-  const toast = useCallback((text: string, tone: 'ok' | 'warn' | 'info' = 'info') => {
+  const toast = useCallback((text: string, tone = 'info') => {
     const id = Date.now() + Math.random();
     setToasts((t) => [...t.slice(-3), { id, text, tone }]);
     window.setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 4000);
@@ -651,10 +717,9 @@ export default function DesktopStudioPage() {
   const patch = useCallback((p: Partial<Params>) => setParams((o) => ({ ...o, ...p })), []);
   const active = engineSpec(params.shader);
 
-  /* boot */
   useEffect(() => {
     const st = readJSON(PARAMS_KEY, DEFAULTS);
-    setParams({ ...st, shader: isShaderId(st.shader) ? st.shader : DEFAULTS.shader });
+    setParams({ ...st, shader: isShaderId(st.shader) ? st.shader : DEFAULT_SHADER });
     setView(readJSON(VIEW_KEY, DEFAULT_VIEW));
 
     const mq = window.matchMedia('(display-mode: standalone)');
@@ -665,7 +730,10 @@ export default function DesktopStudioPage() {
     setWide(wq.matches);
     const onW = (e: MediaQueryListEvent) => setWide(e.matches);
     wq.addEventListener?.('change', onW);
-    const onBip = (e: Event) => { e.preventDefault(); setInstallEvt(e as unknown as { prompt: () => void }); };
+    const onBip = (e: Event) => {
+      e.preventDefault();
+      setInstallEvt(e as unknown as { prompt: () => void });
+    };
     window.addEventListener('beforeinstallprompt', onBip);
 
     setCaps({ ...recorderCaps(), webcodecs: 'VideoEncoder' in window && 'VideoFrame' in window });
@@ -699,7 +767,8 @@ export default function DesktopStudioPage() {
             const tier = (d?.user?.tier || localStorage.getItem('tier') || 'free') as Tier;
             if (tier === 'premium' || tier === 'desktop') {
               const s: Session = { email: d?.user?.email || 'account', tier, demo: false };
-              setSession(s); writeJSON(SESSION_KEY, s);
+              setSession(s);
+              writeJSON(SESSION_KEY, s);
             }
           })
           .catch(() => undefined)
@@ -707,11 +776,14 @@ export default function DesktopStudioPage() {
       }
     }
 
-    const tick = () => setClock(new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+    const tick = () => setClock(new Date().toLocaleTimeString(undefined, {
+      hour: '2-digit', minute: '2-digit', second: '2-digit',
+    }));
     tick();
     const iv = window.setInterval(tick, 1000);
     const v = document.createElement('video');
-    v.playsInline = true; v.preload = 'auto';
+    v.playsInline = true;
+    v.preload = 'auto';
     videoRef.current = v;
 
     return () => {
@@ -725,7 +797,9 @@ export default function DesktopStudioPage() {
       if (srcRef.current) URL.revokeObjectURL(srcRef.current);
       try { recRef.current?.stop(); } catch { /* ignore */ }
       audioCtx.current?.close().catch(() => undefined);
-      v.pause(); v.removeAttribute('src'); v.load();
+      v.pause();
+      v.removeAttribute('src');
+      v.load();
       sfx.close();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -737,10 +811,12 @@ export default function DesktopStudioPage() {
   useEffect(() => { writeJSON(VIEW_KEY, view); }, [view]);
 
   const ensureAudio = useCallback(() => {
-    const v = videoRef.current; if (!v) return null;
+    const v = videoRef.current;
+    if (!v) return null;
     try {
       if (!audioCtx.current) {
-        const C = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        const C = window.AudioContext
+          || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
         if (!C) return null;
         audioCtx.current = new C();
       }
@@ -774,13 +850,18 @@ export default function DesktopStudioPage() {
     const n = f.name.toLowerCase();
     const isImage = f.type.startsWith('image/') || /\.(png|jpe?g|webp|avif|gif|bmp|tiff?)$/.test(n);
     const isVideo = !isImage && (f.type.startsWith('video/') || /\.(mp4|webm|mov|mkv|m4v|avi|ts)$/.test(n));
-    if (!isImage && !isVideo) { toast('Unsupported file. Drop a video or an image.', 'warn'); sfx.fail(); return; }
+    if (!isImage && !isVideo) {
+      toast('Unsupported file. Drop a video or an image.', 'warn');
+      sfx.fail();
+      return;
+    }
+    if (f.size > ADVISORY_BYTES) toast('Very large file — processing stays local but may take a while.', 'info');
 
     abortRef.current = true;
     try { recRef.current?.stop(); } catch { /* ignore */ }
     teardown();
     if (resultRef.current) { URL.revokeObjectURL(resultRef.current); resultRef.current = null; }
-    setJob(IDLE_JOB);
+    setJob(IDLE);
 
     const url = URL.createObjectURL(f);
     srcRef.current = url;
@@ -792,7 +873,8 @@ export default function DesktopStudioPage() {
         let bmp = probe;
         const s = Math.min(1, cap / Math.max(probe.width, probe.height));
         if (s < 1) {
-          const ow = probe.width, oh = probe.height;
+          const ow = probe.width;
+          const oh = probe.height;
           try {
             bmp = await createImageBitmap(f, {
               resizeWidth: even(ow * s), resizeHeight: even(oh * s), resizeQuality: 'high',
@@ -806,24 +888,34 @@ export default function DesktopStudioPage() {
         sfx.open();
         toast(`Loaded ${f.name} · ${bmp.width}×${bmp.height} · ${formatBytes(f.size)}`, 'ok');
         if (!wide) setPane('stage');
-      } catch { toast('Could not decode that image.', 'warn'); sfx.fail(); }
+      } catch {
+        toast('Could not decode that image.', 'warn');
+        sfx.fail();
+      }
       return;
     }
 
-    const v = videoRef.current; if (!v) return;
+    const v = videoRef.current;
+    if (!v) return;
     const ok = await new Promise<boolean>((resolve) => {
       const done = (good: boolean) => {
-        v.onloadedmetadata = null; v.onerror = null;
-        window.clearTimeout(t); resolve(good);
+        v.onloadedmetadata = null;
+        v.onerror = null;
+        window.clearTimeout(t);
+        resolve(good);
       };
       const t = window.setTimeout(() => done(false), 25000);
       v.onloadedmetadata = () => done(true);
       v.onerror = () => done(false);
-      v.src = url; v.load();
+      v.src = url;
+      v.load();
     });
     if (!ok || !v.videoWidth) {
       toast('This browser cannot decode that clip. HEVC is unsupported in Chromium — try H.264 MP4 or WebM.', 'warn');
-      sfx.fail(); URL.revokeObjectURL(url); srcRef.current = null; return;
+      sfx.fail();
+      URL.revokeObjectURL(url);
+      srcRef.current = null;
+      return;
     }
     const duration = isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
     setSource({ kind: 'video', file: f, url, width: v.videoWidth, height: v.videoHeight, duration, bitmap: null });
@@ -850,46 +942,53 @@ export default function DesktopStudioPage() {
     return { w: Math.max(2, Math.round(t.w * s)), h: Math.max(2, Math.round(t.h * s)) };
   }, []);
 
-  /* preview loop */
   useEffect(() => {
     if (!source || !session) return;
     let stop = false;
-    let lastT = -1, lastSig = '';
+    let lastT = -1;
+    let lastSig = '';
     const sig = () => JSON.stringify(chain) + `|${params.scale}|${params.resolution}|${params.maxSide}`;
 
     const loop = async () => {
       while (!stop) {
         const v = videoRef.current;
         const isVid = source.kind === 'video';
-        if (isVid && (!v || v.readyState < 2)) { await new Promise((r) => setTimeout(r, 60)); continue; }
-        const t = isVid ? v!.currentTime : 0;
+        if (isVid && (!v || v.readyState < 2)) {
+          await new Promise((r) => setTimeout(r, 60));
+          continue;
+        }
+        const t = isVid && v ? v.currentTime : 0;
         const s = sig();
         if (Math.abs(t - lastT) < 0.001 && s === lastSig) {
           await new Promise((r) => requestAnimationFrame(() => r(null)));
           continue;
         }
-        lastT = t; lastSig = s;
+        lastT = t;
+        lastSig = s;
         const { w, h } = previewDims(source);
         try {
-          const raw = isVid ? await createImageBitmap(v!) : source.bitmap!;
-          const out = render(raw, isVid ? source.width : raw.width, isVid ? source.height : raw.height, w, h, Math.floor(t * 60));
-          if (isVid) raw.close();
+          const raw: CanvasImageSource = isVid && v ? v : source.bitmap!;
+          const out = render(raw, source.width, source.height, w, h, Math.floor(t * 60));
           if (stop) break;
-          const b = beforeRef.current, a = afterRef.current;
+          const b = beforeRef.current;
+          const a = afterRef.current;
           if (out && b && a) {
             if (b.width !== w) { b.width = w; b.height = h; }
             if (a.width !== w) { a.width = w; a.height = h; }
-            const bc = b.getContext('2d'), ac = a.getContext('2d');
+            const bc = b.getContext('2d');
+            const ac = a.getContext('2d');
             if (bc && ac) {
               bc.imageSmoothingEnabled = true;
               bc.imageSmoothingQuality = 'high';
               bc.clearRect(0, 0, w, h);
-              bc.drawImage(isVid ? v! : source.bitmap!, 0, 0, w, h);
+              bc.drawImage(raw, 0, 0, w, h);
               ac.clearRect(0, 0, w, h);
               ac.drawImage(out.canvas, 0, 0, w, h);
             }
           }
-        } catch { await new Promise((r) => setTimeout(r, 120)); }
+        } catch {
+          await new Promise((r) => setTimeout(r, 120));
+        }
         if (isVid && v && !v.paused && !v.ended) {
           setTime(v.currentTime);
           const o = trimRef.current.out;
@@ -903,7 +1002,8 @@ export default function DesktopStudioPage() {
   }, [source, session, chain, params.scale, params.resolution, params.maxSide, previewDims, render]);
 
   const seekTo = useCallback((t: number) => {
-    const src = sourceRef.current, v = videoRef.current;
+    const src = sourceRef.current;
+    const v = videoRef.current;
     if (!src || src.kind !== 'video' || !v) return;
     const c = clamp(t, 0, src.duration || 0);
     try { v.currentTime = c; } catch { /* ignore */ }
@@ -911,7 +1011,8 @@ export default function DesktopStudioPage() {
   }, []);
 
   const togglePlay = useCallback(() => {
-    const src = sourceRef.current, v = videoRef.current;
+    const src = sourceRef.current;
+    const v = videoRef.current;
     if (!src || src.kind !== 'video' || !v) return;
     if (v.paused) {
       if (trimRef.current.out > 0 && v.currentTime >= trimRef.current.out - 0.05) {
@@ -926,24 +1027,33 @@ export default function DesktopStudioPage() {
   }, [ensureAudio, sfx, toast]);
 
   const stepFrame = useCallback((dir: 1 | -1) => {
-    const src = sourceRef.current, v = videoRef.current;
+    const src = sourceRef.current;
+    const v = videoRef.current;
     if (!src || src.kind !== 'video' || !v) return;
-    v.pause(); setPlaying(false);
+    v.pause();
+    setPlaying(false);
     seekTo(v.currentTime + dir / (paramsRef.current.fps || 30));
     sfx.tick();
   }, [seekTo, sfx]);
 
-  useEffect(() => { const v = videoRef.current; if (v) v.playbackRate = params.speed; }, [params.speed]);
+  useEffect(() => {
+    const v = videoRef.current;
+    if (v) v.playbackRate = params.speed;
+  }, [params.speed]);
 
   const seekExact = useCallback((v: HTMLVideoElement, t: number) => new Promise<void>((resolve) => {
     let done = false;
-    const fin = () => { if (done) return; done = true; v.removeEventListener('seeked', fin); resolve(); };
+    const fin = () => {
+      if (done) return;
+      done = true;
+      v.removeEventListener('seeked', fin);
+      resolve();
+    };
     v.addEventListener('seeked', fin);
     try { v.currentTime = t; } catch { fin(); return; }
     window.setTimeout(fin, 1500);
   }), []);
 
-  /* offline export */
   const runOffline = useCallback(async (
     src: Source, v: HTMLVideoElement, p: Params, inPt: number, outPt: number,
     w: number, h: number, bps: number, wc: { codec: string; codecKind: VideoCodec }, started: number
@@ -955,7 +1065,8 @@ export default function DesktopStudioPage() {
 
     const canvas = workRef.current ?? document.createElement('canvas');
     workRef.current = canvas;
-    canvas.width = w; canvas.height = h;
+    canvas.width = w;
+    canvas.height = h;
     const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) return null;
 
@@ -976,7 +1087,10 @@ export default function DesktopStudioPage() {
     let encErr: string | null = null;
 
     const enc = new VE({
-      output: (c: { byteLength: number; timestamp: number; type: string; copyTo: (b: Uint8Array) => void }, meta?: { decoderConfig?: { description?: unknown } }) => {
+      output: (
+        c: { byteLength: number; timestamp: number; type: string; copyTo: (b: Uint8Array) => void },
+        meta?: { decoderConfig?: { description?: unknown } }
+      ) => {
         const buf = new Uint8Array(c.byteLength);
         c.copyTo(buf);
         chunks.push({ data: buf, us: c.timestamp, key: c.type === 'key', track: 1 });
@@ -991,7 +1105,6 @@ export default function DesktopStudioPage() {
 
     setJob((j) => ({ ...j, total, codec: wc.codecKind, path: 'offline', stage: 'render' }));
 
-    /* audio */
     let head: Uint8Array | null = null;
     let audioNote: string | null = null;
     const AE = (window as unknown as {
@@ -1000,13 +1113,16 @@ export default function DesktopStudioPage() {
         flush: () => Promise<void>; close: () => void;
       };
     }).AudioEncoder;
-    const AD = (window as unknown as { AudioData?: new (init: unknown) => { close: () => void } }).AudioData;
+    const AD = (window as unknown as {
+      AudioData?: new (init: unknown) => { close: () => void };
+    }).AudioData;
 
     if (p.audio && AE && AD && src.file.size <= audioBudget()) {
       try {
         setJob((j) => ({ ...j, stage: 'audio', progress: 3 }));
         const raw = await src.file.arrayBuffer();
-        const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        const AC = window.AudioContext
+          || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
         const probe = new AC();
         const decoded = await probe.decodeAudioData(raw.slice(0));
         await probe.close();
@@ -1015,13 +1131,17 @@ export default function DesktopStudioPage() {
         const len = Math.max(1, Math.ceil(((a1 - a0) / p.speed) * 48000));
         const off = new OfflineAudioContext(2, len, 48000);
         const bs = off.createBufferSource();
-        bs.buffer = decoded; bs.playbackRate.value = p.speed;
+        bs.buffer = decoded;
+        bs.playbackRate.value = p.speed;
         bs.connect(off.destination);
         bs.start(0, a0, a1 - a0);
         const rendered = await off.startRendering();
 
         const ae = new AE({
-          output: (c: { byteLength: number; timestamp: number; copyTo: (b: Uint8Array) => void }, meta?: { decoderConfig?: { description?: unknown } }) => {
+          output: (
+            c: { byteLength: number; timestamp: number; copyTo: (b: Uint8Array) => void },
+            meta?: { decoderConfig?: { description?: unknown } }
+          ) => {
             const buf = new Uint8Array(c.byteLength);
             c.copyTo(buf);
             chunks.push({ data: buf, us: c.timestamp, key: true, track: 2 });
@@ -1029,7 +1149,7 @@ export default function DesktopStudioPage() {
           },
           error: () => { audioNote = 'Audio encode failed — exported video only.'; },
         });
-        ae.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 2, bitrate: 96_000 });
+        ae.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 2, bitrate: 96000 });
         const L = rendered.getChannelData(0);
         const R = rendered.numberOfChannels > 1 ? rendered.getChannelData(1) : L;
         for (let o = 0; o < rendered.length; o += 960) {
@@ -1042,9 +1162,11 @@ export default function DesktopStudioPage() {
             format: 'f32-planar', sampleRate: 48000, numberOfFrames: nf,
             numberOfChannels: 2, timestamp: Math.round((o / 48000) * 1e6), data: planar,
           });
-          ae.encode(ad); ad.close();
+          ae.encode(ad);
+          ad.close();
         }
-        await ae.flush(); ae.close();
+        await ae.flush();
+        ae.close();
         if (!head) head = opusHead(2, 312, 48000);
       } catch {
         audioNote = 'Source audio could not be decoded offline — exported video only.';
@@ -1059,6 +1181,7 @@ export default function DesktopStudioPage() {
     const keyEvery = Math.max(1, Math.round(p.fps * 2));
     const pool = poolRef.current;
     let made = 0;
+    let exact = false;
 
     for (let i = 0; i < total; i++) {
       if (abortRef.current || encErr) break;
@@ -1070,6 +1193,7 @@ export default function DesktopStudioPage() {
 
       const out = render(lane, src.width, src.height, w, h, i);
       if (out) {
+        exact = out.exact;
         ctx.clearRect(0, 0, w, h);
         ctx.drawImage(out.canvas, 0, 0, w, h);
       }
@@ -1099,7 +1223,8 @@ export default function DesktopStudioPage() {
     if (abortRef.current) { try { enc.close(); } catch { /* ignore */ } throw new Error('cancelled'); }
 
     setJob((j) => ({ ...j, stage: 'encode', progress: 86 }));
-    await enc.flush(); enc.close();
+    await enc.flush();
+    enc.close();
     if (!chunks.some((c) => c.track === 1)) return null;
 
     setJob((j) => ({ ...j, stage: 'mux', progress: 92 }));
@@ -1116,15 +1241,18 @@ export default function DesktopStudioPage() {
     if (!(await validateWebM(blob, w, outDur))) return null;
 
     const notes: string[] = [];
-    if (p.codec === 'av1' && wc.codecKind === 'vp9') notes.push('AV1 encoder unavailable — used VP9. VP8 and H.264 are never used.');
+    if (p.codec === 'av1' && wc.codecKind === 'vp9') {
+      notes.push('AV1 encoder unavailable — used VP9. VP8 and H.264 are never used.');
+    }
     if (audioNote) notes.push(audioNote);
     notes.push(`Frame-exact: ${made} frames at ${p.fps} fps, rendered at ${(made / Math.max(0.001, (performance.now() - started) / 1000)).toFixed(1)} fps. Playback timing is independent of render speed.`);
-    if (p.optimize && blob.size > src.file.size) notes.push(`Output exceeds source (${formatBytes(blob.size)} vs ${formatBytes(src.file.size)}). Lower the bitrate.`);
+    if (p.optimize && blob.size > src.file.size) {
+      notes.push(`Output exceeds source (${formatBytes(blob.size)} vs ${formatBytes(src.file.size)}). Lower the bitrate.`);
+    }
 
-    return { blob, frames: made, codec: wc.codecKind, mime: 'video/webm', notice: notes.join(' ') };
+    return { blob, frames: made, codec: wc.codecKind, mime: 'video/webm', notice: notes.join(' '), exact };
   }, [render, noteSeek, seekExact]);
 
-  /* live fallback */
   const runLive = useCallback(async (
     src: Source, v: HTMLVideoElement, p: Params, inPt: number, outPt: number,
     w: number, h: number, bps: number
@@ -1137,7 +1265,8 @@ export default function DesktopStudioPage() {
     const span = outPt - inPt;
     const canvas = workRef.current ?? document.createElement('canvas');
     workRef.current = canvas;
-    canvas.width = w; canvas.height = h;
+    canvas.width = w;
+    canvas.height = h;
     const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) throw new Error('Canvas unavailable.');
 
@@ -1155,7 +1284,7 @@ export default function DesktopStudioPage() {
     tracks.forEach((t) => stream.addTrack(t));
 
     const rec = new MediaRecorder(stream, {
-      mimeType: picked.mime, videoBitsPerSecond: bps, audioBitsPerSecond: 96_000,
+      mimeType: picked.mime, videoBitsPerSecond: bps, audioBitsPerSecond: 96000,
     });
     recRef.current = rec;
     const codec = picked.codec;
@@ -1167,12 +1296,19 @@ export default function DesktopStudioPage() {
     });
 
     await seekExact(v, inPt);
+    let exact = false;
     {
       const out = render(v, src.width, src.height, w, h, 0);
-      if (out) { ctx.clearRect(0, 0, w, h); ctx.drawImage(out.canvas, 0, 0, w, h); }
+      if (out) {
+        exact = out.exact;
+        ctx.clearRect(0, 0, w, h);
+        ctx.drawImage(out.canvas, 0, 0, w, h);
+      }
     }
 
-    let made = 0, mark = 0, busy = false, stopped = false;
+    let made = 0;
+    let mark = 0;
+    let stopped = false;
     rec.start(1000);
     v.playbackRate = p.speed;
     await v.play();
@@ -1180,23 +1316,28 @@ export default function DesktopStudioPage() {
 
     const cleanup = () => {
       stopped = true;
-      if (dest && audioSrc.current) { try { audioSrc.current.disconnect(dest); } catch { /* ignore */ } }
+      if (dest && audioSrc.current) {
+        try { audioSrc.current.disconnect(dest); } catch { /* ignore */ }
+      }
       stream.getTracks().forEach((t) => { if (t.kind === 'video') t.stop(); });
     };
 
     const tick = () => {
       if (abortRef.current || stopped) {
         try { rec.stop(); } catch { /* ignore */ }
-        v.pause(); setPlaying(false); return;
+        v.pause();
+        setPlaying(false);
+        return;
       }
-      if (!busy) {
-        busy = true;
-        try {
-          const out = render(v, src.width, src.height, w, h, made);
-          if (out) { ctx.clearRect(0, 0, w, h); ctx.drawImage(out.canvas, 0, 0, w, h); made++; }
-        } catch { /* keep last */ }
-        busy = false;
-      }
+      try {
+        const out = render(v, src.width, src.height, w, h, made);
+        if (out) {
+          exact = out.exact;
+          ctx.clearRect(0, 0, w, h);
+          ctx.drawImage(out.canvas, 0, 0, w, h);
+          made++;
+        }
+      } catch { /* keep last */ }
       setTime(v.currentTime);
       const now = performance.now();
       if (now - mark > 200) {
@@ -1205,7 +1346,8 @@ export default function DesktopStudioPage() {
         setJob((j) => ({ ...j, frames: made, progress: Math.round(6 + ratio * 88) }));
       }
       if (v.ended || v.currentTime >= outPt - 0.005) {
-        v.pause(); setPlaying(false);
+        v.pause();
+        setPlaying(false);
         setJob((j) => ({ ...j, stage: 'encode', progress: 95 }));
         window.setTimeout(() => { try { rec.stop(); } catch { /* ignore */ } }, 220);
         return;
@@ -1218,14 +1360,17 @@ export default function DesktopStudioPage() {
       const blob = await finished;
       cleanup();
       if (liveRaf.current) cancelAnimationFrame(liveRaf.current);
-      v.pause(); setPlaying(false);
+      v.pause();
+      setPlaying(false);
       if (abortRef.current) throw new Error('cancelled');
       const notes: string[] = [];
       const achieved = made / Math.max(0.001, span / p.speed);
-      if (achieved < p.fps * 0.85) notes.push(`Live capture produced ${achieved.toFixed(1)} unique fps against a ${p.fps} fps target, so some frames repeat. Switch to Offline for frame-exact smoothness.`);
+      if (achieved < p.fps * 0.85) {
+        notes.push(`Live capture produced ${achieved.toFixed(1)} unique fps against a ${p.fps} fps target, so some frames repeat. Switch to Offline for frame-exact smoothness.`);
+      }
       if (dropped || (p.audio && !tracks.length)) notes.push('Exported without audio.');
       if (p.optimize && blob.size > src.file.size) notes.push('Output exceeds source — lower the bitrate.');
-      return { blob, frames: made, codec, mime: picked.mime, notice: notes.length ? notes.join(' ') : null };
+      return { blob, frames: made, codec, mime: picked.mime, notice: notes.length ? notes.join(' ') : null, exact };
     } finally {
       cleanup();
       recRef.current = null;
@@ -1233,7 +1378,8 @@ export default function DesktopStudioPage() {
   }, [ensureAudio, render, seekExact]);
 
   const runVideo = useCallback(async () => {
-    const src = sourceRef.current, v = videoRef.current;
+    const src = sourceRef.current;
+    const v = videoRef.current;
     if (!src || src.kind !== 'video' || !v || job.status === 'running') return;
     const p = paramsRef.current;
     const inPt = clamp(trimRef.current.in, 0, src.duration);
@@ -1242,10 +1388,11 @@ export default function DesktopStudioPage() {
     if (span < 0.1) { toast('Trim range is too short — set at least 0.1s.', 'warn'); sfx.fail(); return; }
 
     abortRef.current = false;
-    v.pause(); setPlaying(false);
+    v.pause();
+    setPlaying(false);
     const started = performance.now();
     const { w, h } = targetDims(src, p);
-    const bps = Math.round(p.bitrate * 1_000_000);
+    const bps = Math.round(p.bitrate * 1000000);
 
     if (timerRef.current) window.clearInterval(timerRef.current);
     timerRef.current = window.setInterval(() => {
@@ -1253,15 +1400,17 @@ export default function DesktopStudioPage() {
     }, 80);
 
     setJob({
-      ...IDLE_JOB, status: 'running', stage: 'probe', progress: 2,
+      ...IDLE, status: 'running', stage: 'probe', progress: 2,
       outW: w, outH: h, kind: 'video',
       shaderUsed: p.doRestore ? engineSpec(p.shader).name : null,
-      exact: stats.accelerated,
     });
     sfx.select();
 
     try {
-      let result: { blob: Blob; frames: number; codec: VideoCodec; mime: string; notice: string | null; path: ExportMode } | null = null;
+      let result: {
+        blob: Blob; frames: number; codec: VideoCodec; mime: string;
+        notice: string | null; path: ExportMode; exact: boolean;
+      } | null = null;
       let fallback: string | null = null;
 
       if (p.exportMode === 'offline') {
@@ -1295,8 +1444,8 @@ export default function DesktopStudioPage() {
       setJob({
         status: 'done', stage: 'encode', progress: 100,
         elapsed: performance.now() - started, error: null, notice: result.notice,
-        shaderUsed: p.doRestore ? engineSpec(p.shader).name : null,
-        exact: stats.accelerated, codec: result.codec, path: result.path,
+        shaderUsed: p.doRestore ? engineSpec(p.shader).name : null, exact: result.exact,
+        codec: result.codec, path: result.path,
         outW: w, outH: h, bytes: result.blob.size, url, kind: 'video',
         frames: result.frames, total: result.frames,
         renderFps: result.frames / Math.max(0.001, (performance.now() - started) / 1000),
@@ -1306,7 +1455,8 @@ export default function DesktopStudioPage() {
     } catch (e) {
       if (timerRef.current) window.clearInterval(timerRef.current);
       if (liveRaf.current) cancelAnimationFrame(liveRaf.current);
-      v.pause(); setPlaying(false);
+      v.pause();
+      setPlaying(false);
       const cancelled = e instanceof Error && e.message === 'cancelled';
       setJob((j) => ({
         ...j, status: cancelled ? 'idle' : 'error', stage: '', progress: 0,
@@ -1315,7 +1465,7 @@ export default function DesktopStudioPage() {
       if (cancelled) toast('Export cancelled.', 'info');
       else { sfx.fail(); toast('Export failed — see the run report.', 'warn'); }
     } finally { recRef.current = null; }
-  }, [job.status, runOffline, runLive, sfx, toast, stats.accelerated]);
+  }, [job.status, runOffline, runLive, sfx, toast]);
 
   const runImage = useCallback(async () => {
     const src = sourceRef.current;
@@ -1326,16 +1476,18 @@ export default function DesktopStudioPage() {
     timerRef.current = window.setInterval(() => {
       setJob((j) => (j.status === 'running' ? { ...j, elapsed: performance.now() - started } : j));
     }, 80);
-    setJob({ ...IDLE_JOB, status: 'running', stage: 'shader', progress: 30, kind: 'image', total: 1 });
+    setJob({ ...IDLE, status: 'running', stage: 'shader', progress: 30, kind: 'image', total: 1 });
     sfx.select();
     try {
       await new Promise((r) => window.setTimeout(r, 0));
       const p = paramsRef.current;
       const shrink = Math.min(1, p.maxSide / Math.max(src.width * p.scale, src.height * p.scale));
-      const tw = even(src.width * p.scale * shrink), th = even(src.height * p.scale * shrink);
+      const tw = even(src.width * p.scale * shrink);
+      const th = even(src.height * p.scale * shrink);
       const work = workRef.current ?? document.createElement('canvas');
       workRef.current = work;
-      work.width = tw; work.height = th;
+      work.width = tw;
+      work.height = th;
       const cx = work.getContext('2d');
       if (!cx) throw new Error('Canvas unavailable.');
       const out = render(src.bitmap, src.width, src.height, tw, th, 0);
@@ -1349,7 +1501,8 @@ export default function DesktopStudioPage() {
       let usedQ = p.quality;
       if (p.optimize && p.format !== 'png' && blob.size > src.file.size) {
         for (const q of [80, 70, 60, 50, 42]) {
-          blob = await canvasToBlob(work, mime, q / 100); usedQ = q;
+          blob = await canvasToBlob(work, mime, q / 100);
+          usedQ = q;
           if (blob.size <= src.file.size) break;
         }
       }
@@ -1363,11 +1516,12 @@ export default function DesktopStudioPage() {
         elapsed: performance.now() - started, error: null,
         notice: usedQ !== p.quality ? `Size gate stepped quality to ${usedQ}.` : null,
         shaderUsed: p.doRestore ? engineSpec(p.shader).name : null,
-        exact: stats.accelerated, codec: null, path: null,
+        exact: out ? out.exact : false, codec: null, path: null,
         outW: tw, outH: th, bytes: blob.size, url, kind: 'image',
         frames: 1, total: 1, renderFps: 0,
       });
-      sfx.success(); toast(`Restored ${tw}×${th} · ${formatBytes(blob.size)}`, 'ok');
+      sfx.success();
+      toast(`Restored ${tw}×${th} · ${formatBytes(blob.size)}`, 'ok');
     } catch (e) {
       if (timerRef.current) window.clearInterval(timerRef.current);
       const cancelled = e instanceof Error && e.message === 'cancelled';
@@ -1378,10 +1532,11 @@ export default function DesktopStudioPage() {
       if (cancelled) toast('Run cancelled.', 'info');
       else { sfx.fail(); toast('Processing failed — see the run report.', 'warn'); }
     }
-  }, [job.status, render, sfx, toast, stats.accelerated]);
+  }, [job.status, render, sfx, toast]);
 
   const runProcess = useCallback(() => {
-    const s = sourceRef.current; if (!s) return;
+    const s = sourceRef.current;
+    if (!s) return;
     if (s.kind === 'video') void runVideo(); else void runImage();
   }, [runVideo, runImage]);
 
@@ -1394,17 +1549,21 @@ export default function DesktopStudioPage() {
   }, []);
 
   const saveFrame = useCallback(async () => {
-    const src = sourceRef.current, v = videoRef.current;
+    const src = sourceRef.current;
+    const v = videoRef.current;
     if (!src || src.kind !== 'video' || !v) return;
-    v.pause(); setPlaying(false);
+    v.pause();
+    setPlaying(false);
     const p = paramsRef.current;
     try {
       const cap = Math.min(p.maxSide, 3840);
       const s = Math.min(1, cap / Math.max(src.width * 2, src.height * 2));
-      const tw = even(src.width * 2 * s), th = even(src.height * 2 * s);
+      const tw = even(src.width * 2 * s);
+      const th = even(src.height * 2 * s);
       const c = workRef.current ?? document.createElement('canvas');
       workRef.current = c;
-      c.width = tw; c.height = th;
+      c.width = tw;
+      c.height = th;
       const cx = c.getContext('2d');
       if (!cx) throw new Error('Canvas unavailable.');
       const out = render(v, src.width, src.height, tw, th, Math.floor(v.currentTime * 60));
@@ -1417,12 +1576,13 @@ export default function DesktopStudioPage() {
       setJob((j) => ({
         ...j, status: 'done', stage: 'encode', progress: 100, kind: 'image', url,
         bytes: blob.size, outW: tw, outH: th, codec: null, path: null,
-        shaderUsed: p.doRestore ? name : null, exact: stats.accelerated,
+        shaderUsed: p.doRestore ? name : null, exact: out ? out.exact : false,
         notice: `Frame at ${formatTime(v.currentTime)} restored with ${name} at ${tw}×${th}.`,
       }));
-      sfx.success(); toast(`Frame saved · ${tw}×${th}`, 'ok');
+      sfx.success();
+      toast(`Frame saved · ${tw}×${th}`, 'ok');
     } catch { sfx.fail(); toast('Frame grab failed.', 'warn'); }
-  }, [render, sfx, toast, stats.accelerated]);
+  }, [render, sfx, toast]);
 
   const exportResult = useCallback(() => {
     if (!job.url) { toast('Run the pipeline first to produce an export.', 'warn'); return; }
@@ -1434,14 +1594,17 @@ export default function DesktopStudioPage() {
       ? `${base}_rx_${job.codec ?? 'av1'}_${job.path ?? 'live'}_${job.outW}x${job.outH}.webm`
       : `${base}_rx_${job.outW}x${job.outH}.${params.format === 'jpeg' ? 'jpg' : params.format}`;
     a.click();
-    sfx.select(); toast('Export saved to your downloads.', 'ok');
+    sfx.select();
+    toast('Export saved to your downloads.', 'ok');
   }, [job, params.format, sfx, toast]);
 
   const ffmpegCommand = useMemo(() => {
     const src = sourceRef.current;
     const dn = (params.denoise / 100) * 3;
     const parts: string[] = [];
-    if (params.denoise > 0) parts.push(`hqdn3d=${dn.toFixed(2)}:${dn.toFixed(2)}:${(dn * 1.8).toFixed(2)}:${(dn * 1.8).toFixed(2)}`);
+    if (params.denoise > 0) {
+      parts.push(`hqdn3d=${dn.toFixed(2)}:${dn.toFixed(2)}:${(dn * 1.8).toFixed(2)}:${(dn * 1.8).toFixed(2)}`);
+    }
     if (params.deband > 0) parts.push(`gradfun=${(0.6 + (params.deband / 100) * 1.6).toFixed(2)}:8`);
     if (params.contrast !== 0 || params.saturation !== 0) {
       parts.push(`eq=contrast=${(1 + params.contrast / 100).toFixed(3)}:saturation=${(1 + params.saturation / 100).toFixed(3)}`);
@@ -1474,8 +1637,11 @@ export default function DesktopStudioPage() {
   }, [params, source, trimIn, trimOut]);
 
   const copyChain = useCallback(async () => {
-    try { await navigator.clipboard.writeText(ffmpegCommand); sfx.select(); toast('FFmpeg command copied.', 'ok'); }
-    catch { toast('Clipboard blocked — select the text manually.', 'warn'); }
+    try {
+      await navigator.clipboard.writeText(ffmpegCommand);
+      sfx.select();
+      toast('FFmpeg command copied.', 'ok');
+    } catch { toast('Clipboard blocked — select the text manually.', 'warn'); }
   }, [ffmpegCommand, sfx, toast]);
 
   const randomize = useCallback(() => {
@@ -1486,20 +1652,26 @@ export default function DesktopStudioPage() {
       contrast: r(-8, 14), saturation: r(-12, 18), sharpen: r(10, 60),
       grain: Math.random() > 0.7 ? r(6, 24) : 0,
     });
-    sfx.tick(); toast(`Randomised · ${engineSpec(pick).name}`, 'info');
+    sfx.tick();
+    toast(`Randomised · ${engineSpec(pick).name}`, 'info');
   }, [patch, sfx, toast]);
 
   const resetParams = useCallback(() => {
-    setParams((p) => ({ ...DEFAULTS, codec: p.codec, format: p.format, decodeLanes: p.decodeLanes }));
-    sfx.tick(); toast('Reset to fast defaults.', 'info');
+    setParams((p) => ({
+      ...DEFAULTS, codec: p.codec, format: p.format, decodeLanes: p.decodeLanes,
+    }));
+    sfx.tick();
+    toast('Reset to fast defaults.', 'info');
   }, [sfx, toast]);
 
   const signOut = useCallback(() => {
-    cancelRun(); teardown();
+    cancelRun();
+    teardown();
     localStorage.removeItem(SESSION_KEY);
     localStorage.removeItem('token');
     localStorage.removeItem('tier');
-    setSession(null); setSource(null);
+    setSession(null);
+    setSource(null);
     sfx.select();
   }, [sfx, cancelRun, teardown]);
 
@@ -1532,34 +1704,58 @@ export default function DesktopStudioPage() {
       else if (mod && e.key === 'Enter') { e.preventDefault(); runProcess(); }
       else if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); exportResult(); }
       else if (mod && e.key.toLowerCase() === 'r') { e.preventDefault(); resetParams(); }
-      else if (e.key === 'Escape') { if (helpOpen) setHelpOpen(false); else if (job.status === 'running') cancelRun(); }
-      else if (!typing && e.key === ' ') { e.preventDefault(); if (isVid) togglePlay(); else setHolding(true); }
+      else if (e.key === 'Escape') {
+        if (helpOpen) setHelpOpen(false);
+        else if (job.status === 'running') cancelRun();
+      }
+      else if (!typing && e.key === ' ') {
+        e.preventDefault();
+        if (isVid) togglePlay(); else setHolding(true);
+      }
       else if (!typing && isVid && e.key === 'ArrowLeft') { e.preventDefault(); stepFrame(-1); }
       else if (!typing && isVid && e.key === 'ArrowRight') { e.preventDefault(); stepFrame(1); }
-      else if (!typing && isVid && e.key.toLowerCase() === 'i') { setTrimIn(clamp(videoRef.current?.currentTime ?? 0, 0, trimOut - 0.1)); sfx.tick(); }
-      else if (!typing && isVid && e.key.toLowerCase() === 'o' && !mod) { setTrimOut(clamp(videoRef.current?.currentTime ?? 0, trimIn + 0.1, sourceRef.current?.duration ?? 0)); sfx.tick(); }
-      else if (!typing && !mod && ['1', '2', '3'].includes(e.key)) pickEngine(SHADERS[Number(e.key) - 1].id);
+      else if (!typing && isVid && e.key.toLowerCase() === 'i') {
+        setTrimIn(clamp(videoRef.current?.currentTime ?? 0, 0, trimOut - 0.1));
+        sfx.tick();
+      }
+      else if (!typing && isVid && e.key.toLowerCase() === 'o' && !mod) {
+        setTrimOut(clamp(videoRef.current?.currentTime ?? 0, trimIn + 0.1, sourceRef.current?.duration ?? 0));
+        sfx.tick();
+      }
+      else if (!typing && !mod && ['1', '2', '3'].includes(e.key)) {
+        pickEngine(SHADERS[Number(e.key) - 1].id);
+      }
       else if (!typing && !mod && ['q', 'w', 'e'].includes(e.key.toLowerCase())) {
         const m = (['speed', 'balanced', 'performance'] as QualityMode[])[['q', 'w', 'e'].indexOf(e.key.toLowerCase())];
-        patch({ qualityMode: m, ...MODE_PATCH[m] }); sfx.tick();
+        patch({ qualityMode: m, ...MODE_PATCH[m] });
+        sfx.tick();
       }
-      else if (!typing && !mod && e.key.toLowerCase() === 'b') { patch({ doRestore: !paramsRef.current.doRestore }); sfx.select(); }
+      else if (!typing && !mod && e.key.toLowerCase() === 'b') {
+        patch({ doRestore: !paramsRef.current.doRestore });
+        sfx.select();
+      }
       else if (!typing && e.key === '?') setHelpOpen((v) => !v);
     };
     const onUp = (e: KeyboardEvent) => { if (e.key === ' ') setHolding(false); };
     window.addEventListener('keydown', onKey);
     window.addEventListener('keyup', onUp);
-    return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('keyup', onUp); };
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keyup', onUp);
+    };
   }, [session, runProcess, exportResult, resetParams, cancelRun, job.status, helpOpen, patch, pickEngine, sfx, togglePlay, stepFrame, trimIn, trimOut]);
 
   const onSplitDown = (e: RPointerEvent<HTMLDivElement>) => {
-    e.stopPropagation(); splitDrag.current = true;
+    e.stopPropagation();
+    splitDrag.current = true;
     (e.target as HTMLElement).setPointerCapture(e.pointerId);
   };
   const onStageMove = (e: RPointerEvent<HTMLDivElement>) => {
-    const r = stageRef.current?.getBoundingClientRect(); if (!r) return;
-    if (splitDrag.current) setView((v) => ({ ...v, split: clamp(((e.clientX - r.left) / r.width) * 100, 2, 98) }));
-    else if (panDrag.current) {
+    const r = stageRef.current?.getBoundingClientRect();
+    if (!r) return;
+    if (splitDrag.current) {
+      setView((v) => ({ ...v, split: clamp(((e.clientX - r.left) / r.width) * 100, 2, 98) }));
+    } else if (panDrag.current) {
       const d = panDrag.current;
       setView((v) => ({ ...v, panX: d.px + (e.clientX - d.x), panY: d.py + (e.clientY - d.y) }));
     }
@@ -1599,16 +1795,17 @@ export default function DesktopStudioPage() {
   const pctOf = (t: number) => (duration > 0 ? clamp((t / duration) * 100, 0, 100) : 0);
   const outDims = source ? targetDims(source, params) : { w: 0, h: 0 };
   const span = Math.max(0, trimOut - trimIn);
+  const bps = params.bitrate * 1000000;
+  const estBytes = (bps / 8 + (params.audio ? 12000 : 0)) * (span / params.speed);
   const totalFrames = Math.max(1, Math.round((span / params.speed) * params.fps));
-  const estBytes = (params.bitrate * 125_000 + (params.audio ? 12_000 : 0)) * (span / params.speed);
   const delta = job.bytes && source ? ((job.bytes - source.file.size) / source.file.size) * 100 : 0;
   const pixelGain = source && job.outW ? (job.outW * job.outH) / (source.width * source.height) : 0;
   const isVideo = source?.kind === 'video';
   const busy = job.status === 'running';
+  const encoderReady = !!(caps.av1 || caps.vp9 || caps.webcodecs);
   const budgetMs = 1000 / params.fps;
   const overBudget = stats.msPerFrame > budgetMs;
   const slotSpec = slotNote ? engineSpec(slotNote) : null;
-  const encoderReady = !!(caps.av1 || caps.vp9 || caps.webcodecs);
 
   if (!booted) {
     return (
@@ -1654,7 +1851,9 @@ export default function DesktopStudioPage() {
           <span className="h-2.5 w-2.5 rounded-full bg-[#a3e635]/70" />
         </div>
         <div className="ml-1.5 flex items-center gap-2">
-          <div className="grid h-6 w-6 place-items-center rounded-md bg-gradient-to-br from-[#f97316] to-[#e879f9] text-black"><IBolt size={13} /></div>
+          <div className="grid h-6 w-6 place-items-center rounded-md bg-gradient-to-br from-[#f97316] to-[#e879f9] text-black">
+            <IBolt size={13} />
+          </div>
           <span className="text-[12.5px] font-semibold tracking-tight">
             Reagan<span className="text-[#c084fc]">XS</span>
             <span className="ml-1.5 font-normal text-[#8d7566]">Studio</span>
@@ -1676,7 +1875,9 @@ export default function DesktopStudioPage() {
           <div className="mx-auto flex rounded-lg border border-white/10 bg-white/[.03] p-0.5">
             {(['engines', 'stage', 'controls'] as const).map((p) => (
               <button key={p} type="button" onClick={() => { setPane(p); sfx.tick(); }}
-                className={`rounded-md px-2.5 py-1 text-[10.5px] font-medium capitalize transition ${pane === p ? 'bg-[#f97316]/20 text-[#fdba74]' : 'text-[#8d7566]'}`}>{p}</button>
+                className={`rounded-md px-2.5 py-1 text-[10.5px] font-medium capitalize transition ${pane === p ? 'bg-[#f97316]/20 text-[#fdba74]' : 'text-[#8d7566]'}`}>
+                {p}
+              </button>
             ))}
           </div>
         ) : null}
@@ -1766,14 +1967,18 @@ export default function DesktopStudioPage() {
                 ].map(([k, v, good]) => (
                   <div key={String(k)} className="flex items-center justify-between text-[11px]">
                     <span className="text-[#c9b3a3]">{k}</span>
-                    <span className="font-mono text-[10px]" style={{ color: good ? '#a3e635' : k === 'VP8 / H.264' ? '#fb7185' : '#fbbf24' }}>{v}</span>
+                    <span className="font-mono text-[10px]"
+                      style={{ color: good ? '#a3e635' : k === 'VP8 / H.264' ? '#fb7185' : '#fbbf24' }}>
+                      {v}
+                    </span>
                   </div>
                 ))}
                 <div className="h-px bg-white/[.07]" />
                 <p className="truncate font-mono text-[10.5px] text-[#c9b3a3]" title={hw.gpu}>{hw.gpu}</p>
                 <Meter value={(hw.cores / 16) * 100} accent="#f97316" label="cores" />
                 <Meter value={(hw.memory / 16) * 100} accent="#c084fc" label="memory" />
-                <Meter value={clamp((1 - stats.msPerFrame / budgetMs) * 100, 0, 100)} accent={overBudget ? '#fbbf24' : '#a3e635'} label="headroom" />
+                <Meter value={clamp((1 - stats.msPerFrame / budgetMs) * 100, 0, 100)}
+                  accent={overBudget ? '#fbbf24' : '#a3e635'} label="headroom" />
                 <div className="flex flex-wrap gap-1.5 pt-0.5">
                   <Chip tone={overBudget ? 'amber' : 'lime'}>{stats.msPerFrame.toFixed(1)} ms/f</Chip>
                   {isVideo ? <Chip tone="neutral">seek {stats.seekMs.toFixed(0)} ms</Chip> : null}
@@ -1825,13 +2030,22 @@ export default function DesktopStudioPage() {
                 onClick={() => { setView((v) => ({ ...v, checker: !v.checker })); sfx.tick(); }} />
               <span className="mx-1 hidden h-5 w-px shrink-0 bg-white/10 sm:block" />
               <div className="hidden shrink-0 items-center gap-1 sm:flex">
-                <button type="button" aria-label="Zoom out" onClick={() => setView((v) => ({ ...v, zoom: clamp(v.zoom * 0.85, 0.4, 6) }))}
-                  className="rounded-lg border border-white/10 bg-white/[.03] p-1.5 text-[#8d7566] transition hover:text-[#c9b3a3]"><IZout size={13} /></button>
+                <button type="button" aria-label="Zoom out"
+                  onClick={() => setView((v) => ({ ...v, zoom: clamp(v.zoom * 0.85, 0.4, 6) }))}
+                  className="rounded-lg border border-white/10 bg-white/[.03] p-1.5 text-[#8d7566] transition hover:text-[#c9b3a3]">
+                  <IZout size={13} />
+                </button>
                 <span className="w-11 text-center font-mono text-[10.5px] text-[#c9b3a3]">{Math.round(view.zoom * 100)}%</span>
-                <button type="button" aria-label="Zoom in" onClick={() => setView((v) => ({ ...v, zoom: clamp(v.zoom * 1.15, 0.4, 6) }))}
-                  className="rounded-lg border border-white/10 bg-white/[.03] p-1.5 text-[#8d7566] transition hover:text-[#c9b3a3]"><IZin size={13} /></button>
-                <button type="button" aria-label="Fit to view" onClick={() => { setView((v) => ({ ...v, zoom: 1, panX: 0, panY: 0 })); sfx.tick(); }}
-                  className="rounded-lg border border-white/10 bg-white/[.03] p-1.5 text-[#8d7566] transition hover:text-[#c9b3a3]"><IFit size={13} /></button>
+                <button type="button" aria-label="Zoom in"
+                  onClick={() => setView((v) => ({ ...v, zoom: clamp(v.zoom * 1.15, 0.4, 6) }))}
+                  className="rounded-lg border border-white/10 bg-white/[.03] p-1.5 text-[#8d7566] transition hover:text-[#c9b3a3]">
+                  <IZin size={13} />
+                </button>
+                <button type="button" aria-label="Fit to view"
+                  onClick={() => { setView((v) => ({ ...v, zoom: 1, panX: 0, panY: 0 })); sfx.tick(); }}
+                  className="rounded-lg border border-white/10 bg-white/[.03] p-1.5 text-[#8d7566] transition hover:text-[#c9b3a3]">
+                  <IFit size={13} />
+                </button>
               </div>
               <div className="ml-auto flex shrink-0 items-center gap-1.5 pl-2">
                 {isVideo ? (
@@ -1863,19 +2077,29 @@ export default function DesktopStudioPage() {
               onPointerDown={onStageDown} onWheel={onWheel}
               onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
               onDragLeave={() => setDragOver(false)}
-              onDrop={(e) => { e.preventDefault(); setDragOver(false); const f = e.dataTransfer.files?.[0]; if (f) void loadFile(f); }}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragOver(false);
+                const f = e.dataTransfer.files?.[0];
+                if (f) void loadFile(f);
+              }}
               className={`rx-stage relative min-h-0 flex-1 overflow-hidden ${view.checker ? 'rx-checker' : ''} ${dragOver ? 'ring-2 ring-inset ring-[#f97316]' : ''} ${view.zoom > 1 ? 'cursor-grab active:cursor-grabbing' : ''}`}>
               {!source ? (
                 <div className="absolute inset-0 grid place-items-center p-6">
                   <div className="relative w-full max-w-lg text-center">
                     <div className="pointer-events-none absolute left-1/2 top-1/2 -z-10 h-64 w-64 -translate-x-1/2 -translate-y-1/2">
                       {[0, 1, 2].map((i) => (
-                        <span key={i} className="rx-ring absolute inset-0 rounded-full border border-[#f97316]/25" style={{ animationDelay: `${i * 1.1}s` }} />
+                        <span key={i} className="rx-ring absolute inset-0 rounded-full border border-[#f97316]/25"
+                          style={{ animationDelay: `${i * 1.1}s` }} />
                       ))}
                     </div>
                     <div className="mx-auto mb-5 flex items-center justify-center gap-3">
-                      <div className="grid h-16 w-16 place-items-center rounded-2xl border border-white/10 bg-gradient-to-br from-[#f97316]/20 to-[#c084fc]/20 text-[#fdba74]"><IFilm size={26} /></div>
-                      <div className="grid h-16 w-16 place-items-center rounded-2xl border border-white/10 bg-gradient-to-br from-[#22d3ee]/15 to-[#a3e635]/15 text-[#67e8f9]"><IImage size={26} /></div>
+                      <div className="grid h-16 w-16 place-items-center rounded-2xl border border-white/10 bg-gradient-to-br from-[#f97316]/20 to-[#c084fc]/20 text-[#fdba74]">
+                        <IFilm size={26} />
+                      </div>
+                      <div className="grid h-16 w-16 place-items-center rounded-2xl border border-white/10 bg-gradient-to-br from-[#22d3ee]/15 to-[#a3e635]/15 text-[#67e8f9]">
+                        <IImage size={26} />
+                      </div>
                     </div>
                     <h2 className="text-[19px] font-semibold tracking-tight">Drop a clip or a frame</h2>
                     <p className="mx-auto mt-2 max-w-md text-[12.5px] leading-relaxed text-[#8d7566]">
@@ -1885,11 +2109,17 @@ export default function DesktopStudioPage() {
                     </p>
                     <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
                       <button type="button" onClick={() => inputRef.current?.click()}
-                        className="rounded-xl bg-gradient-to-r from-[#f97316] to-[#e879f9] px-4 py-2.5 text-[12.5px] font-semibold text-black transition hover:brightness-110">Choose media</button>
+                        className="rounded-xl bg-gradient-to-r from-[#f97316] to-[#e879f9] px-4 py-2.5 text-[12.5px] font-semibold text-black transition hover:brightness-110">
+                        Choose media
+                      </button>
                       <button type="button" onClick={() => void loadChart()}
-                        className="rounded-xl border border-[#22d3ee]/40 bg-[#22d3ee]/[.08] px-4 py-2.5 text-[12.5px] font-medium text-[#67e8f9] transition hover:bg-[#22d3ee]/16">Load test chart</button>
+                        className="rounded-xl border border-[#22d3ee]/40 bg-[#22d3ee]/[.08] px-4 py-2.5 text-[12.5px] font-medium text-[#67e8f9] transition hover:bg-[#22d3ee]/16">
+                        Load test chart
+                      </button>
                     </div>
-                    <p className="mt-4 font-mono text-[10px] tracking-wider text-[#6d5a4e]">⌘O OPEN · ⌘↵ EXPORT · SPACE PLAY · 1 2 3 KERNEL</p>
+                    <p className="mt-4 font-mono text-[10px] tracking-wider text-[#6d5a4e]">
+                      ⌘O OPEN · ⌘↵ EXPORT · SPACE PLAY · 1 2 3 KERNEL
+                    </p>
                   </div>
                 </div>
               ) : (
@@ -1914,7 +2144,9 @@ export default function DesktopStudioPage() {
                         className="absolute inset-y-0 z-20 -ml-3 w-6 cursor-ew-resize touch-none"
                         style={{ left: `${view.split}%` }} role="separator" aria-label="Before / after divider">
                         <div className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-gradient-to-b from-[#f97316] via-[#e879f9] to-[#22d3ee]" />
-                        <div className="absolute left-1/2 top-1/2 grid h-7 w-7 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border border-white/25 bg-[#1a120d]/90 text-[#fdba74] shadow-lg backdrop-blur"><ISplit size={13} /></div>
+                        <div className="absolute left-1/2 top-1/2 grid h-7 w-7 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border border-white/25 bg-[#1a120d]/90 text-[#fdba74] shadow-lg backdrop-blur">
+                          <ISplit size={13} />
+                        </div>
                       </div>
                     ) : null}
                     <span className="pointer-events-none absolute left-2 top-2 rounded-md bg-black/60 px-2 py-0.5 font-mono text-[9.5px] tracking-wider text-[#c9b3a3] backdrop-blur">
@@ -1937,7 +2169,8 @@ export default function DesktopStudioPage() {
                             </span>
                           </div>
                           <div className="h-1 overflow-hidden rounded-full bg-white/10">
-                            <div className="h-full rounded-full bg-gradient-to-r from-[#f97316] via-[#e879f9] to-[#22d3ee] transition-[width] duration-300" style={{ width: `${job.progress}%` }} />
+                            <div className="h-full rounded-full bg-gradient-to-r from-[#f97316] via-[#e879f9] to-[#22d3ee] transition-[width] duration-300"
+                              style={{ width: `${job.progress}%` }} />
                           </div>
                         </div>
                       </>
@@ -1947,7 +2180,9 @@ export default function DesktopStudioPage() {
               )}
               {source ? (
                 <button type="button"
-                  onPointerDown={() => setHolding(true)} onPointerUp={() => setHolding(false)} onPointerLeave={() => setHolding(false)}
+                  onPointerDown={() => setHolding(true)}
+                  onPointerUp={() => setHolding(false)}
+                  onPointerLeave={() => setHolding(false)}
                   className="absolute bottom-3 left-1/2 z-20 -translate-x-1/2 rounded-full border border-white/15 bg-[#1a120d]/85 px-3.5 py-1.5 text-[10.5px] font-medium text-[#c9b3a3] backdrop-blur transition hover:border-[#f97316]/40 hover:text-[#fdba74]">
                   {holding ? 'Showing source' : isVideo ? 'Hold to compare' : 'Hold to compare · Space'}
                 </button>
@@ -1958,41 +2193,61 @@ export default function DesktopStudioPage() {
               <div className="shrink-0 border-t border-white/[.06] bg-[#1a120d]/70 px-3 py-2.5">
                 <div className="mb-2 flex flex-wrap items-center gap-1.5">
                   <button type="button" onClick={() => stepFrame(-1)} aria-label="Previous frame"
-                    className="rounded-lg border border-white/10 bg-white/[.03] p-1.5 text-[#c9b3a3] transition hover:border-[#22d3ee]/40 hover:text-[#67e8f9]"><IBack size={13} /></button>
+                    className="rounded-lg border border-white/10 bg-white/[.03] p-1.5 text-[#c9b3a3] transition hover:border-[#22d3ee]/40 hover:text-[#67e8f9]">
+                    <IBack size={13} />
+                  </button>
                   <button type="button" onClick={togglePlay} disabled={busy} aria-label={playing ? 'Pause' : 'Play'}
                     className="grid h-8 w-8 place-items-center rounded-lg bg-gradient-to-r from-[#f97316] to-[#e879f9] text-black transition hover:brightness-110 disabled:opacity-40">
                     {playing ? <IPause size={14} /> : <IPlay size={14} />}
                   </button>
                   <button type="button" onClick={() => stepFrame(1)} aria-label="Next frame"
-                    className="rounded-lg border border-white/10 bg-white/[.03] p-1.5 text-[#c9b3a3] transition hover:border-[#22d3ee]/40 hover:text-[#67e8f9]"><IFwd size={13} /></button>
+                    className="rounded-lg border border-white/10 bg-white/[.03] p-1.5 text-[#c9b3a3] transition hover:border-[#22d3ee]/40 hover:text-[#67e8f9]">
+                    <IFwd size={13} />
+                  </button>
                   <span className="ml-2 font-mono text-[11px] tabular-nums text-[#f7ece4]">{formatTime(time)}</span>
                   <span className="font-mono text-[10px] text-[#6d5a4e]">/ {formatTime(duration)}</span>
                   <div className="ml-auto flex items-center gap-1.5">
                     <button type="button" onClick={() => { setTrimIn(clamp(time, 0, trimOut - 0.1)); sfx.tick(); }}
-                      className="flex items-center gap-1 rounded-lg border border-[#a3e635]/35 bg-[#a3e635]/[.08] px-2 py-1 text-[10px] font-medium text-[#bef264] transition hover:bg-[#a3e635]/16"><IIn size={11} /> In</button>
+                      className="flex items-center gap-1 rounded-lg border border-[#a3e635]/35 bg-[#a3e635]/[.08] px-2 py-1 text-[10px] font-medium text-[#bef264] transition hover:bg-[#a3e635]/16">
+                      <IIn size={11} /> In
+                    </button>
                     <button type="button" onClick={() => { setTrimOut(clamp(time, trimIn + 0.1, duration)); sfx.tick(); }}
-                      className="flex items-center gap-1 rounded-lg border border-[#fb7185]/35 bg-[#fb7185]/[.08] px-2 py-1 text-[10px] font-medium text-[#fda4af] transition hover:bg-[#fb7185]/16"><IOutPt size={11} /> Out</button>
+                      className="flex items-center gap-1 rounded-lg border border-[#fb7185]/35 bg-[#fb7185]/[.08] px-2 py-1 text-[10px] font-medium text-[#fda4af] transition hover:bg-[#fb7185]/16">
+                      <IOutPt size={11} /> Out
+                    </button>
                     <button type="button" onClick={() => { setTrimIn(0); setTrimOut(duration); sfx.tick(); }}
-                      className="flex items-center gap-1 rounded-lg border border-white/10 bg-white/[.03] px-2 py-1 text-[10px] text-[#8d7566] transition hover:text-[#c9b3a3]"><ICut size={11} /> Full</button>
-                    <span className="ml-1 rounded-md border border-[#c084fc]/30 bg-[#c084fc]/[.08] px-2 py-1 font-mono text-[10px] text-[#d8b4fe]">{totalFrames} frames</span>
+                      className="flex items-center gap-1 rounded-lg border border-white/10 bg-white/[.03] px-2 py-1 text-[10px] text-[#8d7566] transition hover:text-[#c9b3a3]">
+                      <ICut size={11} /> Full
+                    </button>
+                    <span className="ml-1 rounded-md border border-[#c084fc]/30 bg-[#c084fc]/[.08] px-2 py-1 font-mono text-[10px] text-[#d8b4fe]">
+                      {totalFrames} frames
+                    </span>
                   </div>
                 </div>
                 <div ref={timelineRef}
                   onPointerDown={onTlDown} onPointerMove={onTlMove} onPointerUp={onTlUp} onPointerLeave={onTlUp}
                   className="rx-timeline relative h-11 cursor-pointer touch-none select-none overflow-hidden rounded-lg border border-white/[.08] bg-[#0f0b09]">
                   <div className="pointer-events-none absolute inset-0 flex">
-                    {Array.from({ length: 40 }).map((_, i) => <span key={i} className="h-full flex-1 border-r border-white/[.04]" />)}
+                    {Array.from({ length: 40 }).map((_, i) => (
+                      <span key={i} className="h-full flex-1 border-r border-white/[.04]" />
+                    ))}
                   </div>
                   <div className="pointer-events-none absolute inset-y-0 bg-[#f97316]/[.10]"
                     style={{ left: `${pctOf(trimIn)}%`, width: `${pctOf(trimOut) - pctOf(trimIn)}%` }} />
                   <div className="pointer-events-none absolute inset-y-0 left-0 bg-black/55" style={{ width: `${pctOf(trimIn)}%` }} />
                   <div className="pointer-events-none absolute inset-y-0 right-0 bg-black/55" style={{ width: `${100 - pctOf(trimOut)}%` }} />
-                  <div onPointerDown={(e) => { e.stopPropagation(); scrubDrag.current = 'in'; (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); }}
-                    className="absolute inset-y-0 z-20 -ml-1.5 w-3 cursor-ew-resize" style={{ left: `${pctOf(trimIn)}%` }}>
+                  <div onPointerDown={(e) => {
+                    e.stopPropagation();
+                    scrubDrag.current = 'in';
+                    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+                  }} className="absolute inset-y-0 z-20 -ml-1.5 w-3 cursor-ew-resize" style={{ left: `${pctOf(trimIn)}%` }}>
                     <div className="mx-auto h-full w-[3px] rounded bg-[#a3e635]" />
                   </div>
-                  <div onPointerDown={(e) => { e.stopPropagation(); scrubDrag.current = 'out'; (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); }}
-                    className="absolute inset-y-0 z-20 -ml-1.5 w-3 cursor-ew-resize" style={{ left: `${pctOf(trimOut)}%` }}>
+                  <div onPointerDown={(e) => {
+                    e.stopPropagation();
+                    scrubDrag.current = 'out';
+                    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+                  }} className="absolute inset-y-0 z-20 -ml-1.5 w-3 cursor-ew-resize" style={{ left: `${pctOf(trimOut)}%` }}>
                     <div className="mx-auto h-full w-[3px] rounded bg-[#fb7185]" />
                   </div>
                   <div className="pointer-events-none absolute inset-y-0 z-10 -ml-px w-[2px] bg-gradient-to-b from-[#22d3ee] to-[#c084fc]"
@@ -2014,7 +2269,9 @@ export default function DesktopStudioPage() {
                 <span className="h-3 w-px bg-white/10" />
                 <span>{stats.accelerated ? 'GPU' : 'CPU'}</span>
                 <span className="ml-auto">
-                  {job.status === 'done' ? `${job.outW}×${job.outH} · ${formatBytes(job.bytes)} · ${formatClock(job.elapsed)}` : 'idle'}
+                  {job.status === 'done'
+                    ? `${job.outW}×${job.outH} · ${formatBytes(job.bytes)} · ${formatClock(job.elapsed)}`
+                    : 'idle'}
                 </span>
               </div>
             )}
@@ -2044,7 +2301,10 @@ export default function DesktopStudioPage() {
                 </div>
                 <Segmented label="Kernel · 1 2 3" value={params.shader} accent={active.accent}
                   disabled={!params.doRestore}
-                  options={SHADERS.map((s) => ({ v: s.id as ShaderId, l: s.id === 'fsr' ? 'FSR' : s.id === 'robidouxsharp' ? 'R.Sharp' : 'Robidoux' }))}
+                  options={SHADERS.map((s) => ({
+                    v: s.id as ShaderId,
+                    l: s.id === 'fsr' ? 'FSR' : s.id === 'robidouxsharp' ? 'R.Sharp' : 'Robidoux',
+                  }))}
                   onChange={(v) => pickEngine(v)} />
                 <p className="text-[10px] leading-snug text-[#6d5a4e]">{active.detail}</p>
                 <Slider label="Antiringing" value={params.antiring} min={0} max={100} unit="%" accent="#22d3ee"
@@ -2056,8 +2316,9 @@ export default function DesktopStudioPage() {
                     options={[{ v: 1 as const, l: '1×' }, { v: 2 as const, l: '2×' }, { v: 4 as const, l: '4×' }]}
                     onChange={(v) => { patch({ scale: v }); sfx.tick(); }} />
                 ) : null}
-                <Slider label="Safety cap" value={params.maxSide} min={720} max={isVideo ? 4096 : 8192} step={64} unit="px"
-                  accent="#8d7566" onChange={(v) => patch({ maxSide: v })} onCommit={() => sfx.tick()}
+                <Slider label="Safety cap" value={params.maxSide} min={720} max={isVideo ? 4096 : 8192}
+                  step={64} unit="px" accent="#8d7566"
+                  onChange={(v) => patch({ maxSide: v })} onCommit={() => sfx.tick()}
                   hint="Hard ceiling on the longest output side. The governor never lowers this." />
               </div>
             </Panel>
@@ -2096,10 +2357,16 @@ export default function DesktopStudioPage() {
                     ]}
                     onChange={(v) => { patch({ resolution: v }); sfx.tick(); }} />
                   <Segmented label="Frame rate" value={params.fps} accent="#c084fc"
-                    options={[{ v: 12 as const, l: '12' }, { v: 24 as const, l: '24' }, { v: 30 as const, l: '30' }, { v: 48 as const, l: '48' }, { v: 60 as const, l: '60' }]}
+                    options={[
+                      { v: 12 as const, l: '12' }, { v: 24 as const, l: '24' }, { v: 30 as const, l: '30' },
+                      { v: 48 as const, l: '48' }, { v: 60 as const, l: '60' },
+                    ]}
                     onChange={(v) => { patch({ fps: v }); sfx.tick(); }} />
                   <Segmented label="Speed" value={params.speed} accent="#e879f9"
-                    options={[{ v: 0.5 as const, l: '.5×' }, { v: 1 as const, l: '1×' }, { v: 1.5 as const, l: '1.5×' }, { v: 2 as const, l: '2×' }]}
+                    options={[
+                      { v: 0.5 as const, l: '.5×' }, { v: 1 as const, l: '1×' },
+                      { v: 1.5 as const, l: '1.5×' }, { v: 2 as const, l: '2×' },
+                    ]}
                     onChange={(v) => { patch({ speed: v }); sfx.tick(); }} />
                   <Slider label="Bitrate" value={params.bitrate} min={0.5} max={60} step={0.5} unit=" Mb"
                     accent="#f97316" onChange={(v) => patch({ bitrate: v })} onCommit={() => sfx.tick()}
@@ -2139,9 +2406,13 @@ export default function DesktopStudioPage() {
               right={
                 <div className="flex gap-1">
                   <button type="button" onClick={randomize} aria-label="Randomise parameters"
-                    className="rounded p-1 text-[#8d7566] transition hover:text-[#c084fc]"><IDice size={13} /></button>
+                    className="rounded p-1 text-[#8d7566] transition hover:text-[#c084fc]">
+                    <IDice size={13} />
+                  </button>
                   <button type="button" onClick={resetParams} aria-label="Reset parameters"
-                    className="rounded p-1 text-[#8d7566] transition hover:text-[#f97316]"><IReset size={13} /></button>
+                    className="rounded p-1 text-[#8d7566] transition hover:text-[#f97316]">
+                    <IReset size={13} />
+                  </button>
                 </div>
               }>
               <div className="space-y-3.5">
@@ -2170,7 +2441,10 @@ export default function DesktopStudioPage() {
               <Panel title="Image export" icon={<IDown size={13} />}>
                 <div className="space-y-3">
                   <Segmented value={params.format} accent="#a3e635"
-                    options={[{ v: 'png' as const, l: 'PNG' }, { v: 'jpeg' as const, l: 'JPEG' }, { v: 'webp' as const, l: 'WEBP' }]}
+                    options={[
+                      { v: 'png' as const, l: 'PNG' }, { v: 'jpeg' as const, l: 'JPEG' },
+                      { v: 'webp' as const, l: 'WEBP' },
+                    ]}
                     onChange={(v) => { patch({ format: v }); sfx.tick(); }} />
                   <Slider label="Quality" value={params.quality} min={40} max={100} accent="#a3e635"
                     onChange={(v) => patch({ quality: v })} onCommit={() => sfx.tick()} />
@@ -2182,7 +2456,9 @@ export default function DesktopStudioPage() {
 
             <Panel title="FFmpeg mirror" icon={<IKey size={13} />}>
               <div className="space-y-2">
-                <pre className="rx-scroll max-h-28 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-white/[.07] bg-[#0f0b09] p-2.5 font-mono text-[10px] leading-relaxed text-[#bef264]">{ffmpegCommand}</pre>
+                <pre className="rx-scroll max-h-28 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-white/[.07] bg-[#0f0b09] p-2.5 font-mono text-[10px] leading-relaxed text-[#bef264]">
+                  {ffmpegCommand}
+                </pre>
                 <button type="button" onClick={() => void copyChain()}
                   className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#a3e635]/35 bg-[#a3e635]/[.08] py-2 text-[11px] font-medium text-[#bef264] transition hover:bg-[#a3e635]/16">
                   <IKey size={12} /> Copy command
@@ -2196,10 +2472,16 @@ export default function DesktopStudioPage() {
 
             <Panel title="Run report" icon={<ISpark size={13} />}>
               {job.status === 'error' ? (
-                <p className="rounded-lg border border-[#fb7185]/35 bg-[#fb7185]/10 px-2.5 py-2 text-[11px] leading-snug text-[#fda4af]">{job.error}</p>
+                <p className="rounded-lg border border-[#fb7185]/35 bg-[#fb7185]/10 px-2.5 py-2 text-[11px] leading-snug text-[#fda4af]">
+                  {job.error}
+                </p>
               ) : job.status === 'done' ? (
                 <div className="space-y-3">
-                  {job.notice ? <p className="rounded-lg border border-[#fbbf24]/30 bg-[#fbbf24]/[.08] px-2.5 py-2 text-[10.5px] leading-snug text-[#fcd34d]">{job.notice}</p> : null}
+                  {job.notice ? (
+                    <p className="rounded-lg border border-[#fbbf24]/30 bg-[#fbbf24]/[.08] px-2.5 py-2 text-[10.5px] leading-snug text-[#fcd34d]">
+                      {job.notice}
+                    </p>
+                  ) : null}
                   {job.shaderUsed ? (
                     <div className="flex items-center gap-2 rounded-lg border border-[#c084fc]/35 bg-[#c084fc]/[.08] px-2.5 py-2">
                       <ILayers size={13} />
@@ -2216,26 +2498,46 @@ export default function DesktopStudioPage() {
                   ) : null}
                   <div className="grid grid-cols-2 gap-2">
                     <div className="rounded-lg border border-white/[.07] bg-white/[.02] p-2.5">
-                      <p className="text-[9.5px] uppercase tracking-wider text-[#8d7566]">{job.kind === 'video' ? 'Frames' : 'Pixels'}</p>
-                      <p className="font-mono text-[16px] font-semibold text-[#c084fc]">{job.kind === 'video' ? job.frames : `${pixelGain.toFixed(1)}×`}</p>
+                      <p className="text-[9.5px] uppercase tracking-wider text-[#8d7566]">
+                        {job.kind === 'video' ? 'Frames' : 'Pixels'}
+                      </p>
+                      <p className="font-mono text-[16px] font-semibold text-[#c084fc]">
+                        {job.kind === 'video' ? job.frames : `${pixelGain.toFixed(1)}×`}
+                      </p>
                     </div>
                     <div className="rounded-lg border border-white/[.07] bg-white/[.02] p-2.5">
                       <p className="text-[9.5px] uppercase tracking-wider text-[#8d7566]">Runtime</p>
-                      <p className="font-mono text-[16px] font-semibold text-[#22d3ee]">{(job.elapsed / 1000).toFixed(2)}s</p>
+                      <p className="font-mono text-[16px] font-semibold text-[#22d3ee]">
+                        {(job.elapsed / 1000).toFixed(2)}s
+                      </p>
                     </div>
                   </div>
                   <div className="space-y-1.5 rounded-lg border border-white/[.07] bg-white/[.02] p-2.5">
-                    <div className="flex justify-between text-[10.5px]"><span className="text-[#8d7566]">Source</span><span className="font-mono text-[#c9b3a3]">{formatBytes(source?.file.size || 0)}</span></div>
-                    <div className="flex justify-between text-[10.5px]"><span className="text-[#8d7566]">Export</span><span className="font-mono text-[#c9b3a3]">{formatBytes(job.bytes)}</span></div>
+                    <div className="flex justify-between text-[10.5px]">
+                      <span className="text-[#8d7566]">Source</span>
+                      <span className="font-mono text-[#c9b3a3]">{formatBytes(source?.file.size || 0)}</span>
+                    </div>
+                    <div className="flex justify-between text-[10.5px]">
+                      <span className="text-[#8d7566]">Export</span>
+                      <span className="font-mono text-[#c9b3a3]">{formatBytes(job.bytes)}</span>
+                    </div>
                     <div className="h-px bg-white/[.07]" />
                     <div className="flex justify-between text-[10.5px]">
                       <span className="text-[#8d7566]">Delta</span>
-                      <span className="font-mono font-semibold" style={{ color: delta <= 0 ? '#a3e635' : '#fbbf24' }}>{delta > 0 ? '+' : ''}{delta.toFixed(1)}%</span>
+                      <span className="font-mono font-semibold" style={{ color: delta <= 0 ? '#a3e635' : '#fbbf24' }}>
+                        {delta > 0 ? '+' : ''}{delta.toFixed(1)}%
+                      </span>
                     </div>
                     {job.kind === 'video' ? (
                       <>
-                        <div className="flex justify-between text-[10.5px]"><span className="text-[#8d7566]">Codec</span><span className="font-mono text-[#d8b4fe]">{job.codec?.toUpperCase()}</span></div>
-                        <div className="flex justify-between text-[10.5px]"><span className="text-[#8d7566]">Render rate</span><span className="font-mono text-[#c9b3a3]">{job.renderFps.toFixed(1)} fps</span></div>
+                        <div className="flex justify-between text-[10.5px]">
+                          <span className="text-[#8d7566]">Codec</span>
+                          <span className="font-mono text-[#d8b4fe]">{job.codec?.toUpperCase()}</span>
+                        </div>
+                        <div className="flex justify-between text-[10.5px]">
+                          <span className="text-[#8d7566]">Render rate</span>
+                          <span className="font-mono text-[#c9b3a3]">{job.renderFps.toFixed(1)} fps</span>
+                        </div>
                       </>
                     ) : null}
                   </div>
@@ -2250,7 +2552,8 @@ export default function DesktopStudioPage() {
                     {job.total ? `${job.stage} · ${job.frames}/${job.total}` : `${job.stage}…`}
                   </p>
                   <div className="h-1.5 overflow-hidden rounded-full bg-white/[.07]">
-                    <div className="h-full rounded-full bg-gradient-to-r from-[#f97316] to-[#e879f9] transition-[width] duration-300" style={{ width: `${job.progress}%` }} />
+                    <div className="h-full rounded-full bg-gradient-to-r from-[#f97316] to-[#e879f9] transition-[width] duration-300"
+                      style={{ width: `${job.progress}%` }} />
                   </div>
                   <p className="font-mono text-[10px] text-[#6d5a4e]">
                     {formatClock(job.elapsed)} · {job.renderFps.toFixed(1)} render fps · esc to cancel
@@ -2277,7 +2580,9 @@ export default function DesktopStudioPage() {
           {busy ? (job.path === 'offline' ? 'rendering' : 'capturing') : 'ready'}
         </span>
         <span className="h-3 w-px bg-white/10" />
-        <span className="truncate">{source ? `${source.file.name} · ${formatBytes(source.file.size)}` : 'no media loaded'}</span>
+        <span className="truncate">
+          {source ? `${source.file.name} · ${formatBytes(source.file.size)}` : 'no media loaded'}
+        </span>
         {source ? (
           <>
             <span className="hidden h-3 w-px bg-white/10 sm:block" />
@@ -2299,20 +2604,28 @@ export default function DesktopStudioPage() {
 
       <div className="pointer-events-none absolute bottom-11 left-1/2 z-40 flex -translate-x-1/2 flex-col items-center gap-1.5">
         {toasts.map((t) => (
-          <div key={t.id} className={`rx-toast pointer-events-auto rounded-xl border px-3.5 py-2 text-[11.5px] backdrop-blur-xl ${
-            t.tone === 'ok' ? 'border-[#a3e635]/40 bg-[#1c2416]/90 text-[#bef264]'
-              : t.tone === 'warn' ? 'border-[#fbbf24]/40 bg-[#241d10]/90 text-[#fcd34d]'
-                : 'border-[#22d3ee]/35 bg-[#101f22]/90 text-[#67e8f9]'}`}>{t.text}</div>
+          <div key={t.id}
+            className={`rx-toast pointer-events-auto rounded-xl border px-3.5 py-2 text-[11.5px] backdrop-blur-xl ${
+              t.tone === 'ok' ? 'border-[#a3e635]/40 bg-[#1c2416]/90 text-[#bef264]'
+                : t.tone === 'warn' ? 'border-[#fbbf24]/40 bg-[#241d10]/90 text-[#fcd34d]'
+                  : 'border-[#22d3ee]/35 bg-[#101f22]/90 text-[#67e8f9]'}`}>
+            {t.text}
+          </div>
         ))}
       </div>
 
       {helpOpen ? (
-        <div className="absolute inset-0 z-50 grid place-items-center bg-black/65 p-6 backdrop-blur-sm" onClick={() => setHelpOpen(false)}>
-          <div className="rx-scroll max-h-full w-full max-w-md overflow-y-auto rounded-2xl border border-white/12 bg-[#1a120d] p-5" onClick={(e) => e.stopPropagation()}>
+        <div className="absolute inset-0 z-50 grid place-items-center bg-black/65 p-6 backdrop-blur-sm"
+          onClick={() => setHelpOpen(false)}>
+          <div className="rx-scroll max-h-full w-full max-w-md overflow-y-auto rounded-2xl border border-white/12 bg-[#1a120d] p-5"
+            onClick={(e) => e.stopPropagation()}>
             <div className="mb-4 flex items-center gap-2">
               <IKey size={16} />
               <h2 className="text-[15px] font-semibold">Studio shortcuts</h2>
-              <button type="button" onClick={() => setHelpOpen(false)} className="ml-auto rounded p-1 text-[#8d7566] hover:text-[#f7ece4]" aria-label="Close"><IClose size={14} /></button>
+              <button type="button" onClick={() => setHelpOpen(false)}
+                className="ml-auto rounded p-1 text-[#8d7566] hover:text-[#f7ece4]" aria-label="Close">
+                <IClose size={14} />
+              </button>
             </div>
             <div className="space-y-1.5">
               {[
@@ -2339,8 +2652,8 @@ export default function DesktopStudioPage() {
               <div className="rounded-lg border border-[#22d3ee]/25 bg-[#22d3ee]/[.06] p-3">
                 <p className="text-[11px] leading-snug text-[#67e8f9]">
                   <strong>Why it is fast:</strong> the whole chain runs as fragment shaders — no
-                  pixel readback, no JS loops. Three video lanes seek in parallel, so lane k+1's seek
-                  latency is paid while lane k renders.
+                  pixel readback, no JS loops. Three video lanes seek in parallel, so lane k+1&apos;s
+                  seek latency is paid while lane k renders.
                 </p>
               </div>
               <div className="rounded-lg border border-[#a3e635]/25 bg-[#a3e635]/[.06] p-3">
@@ -2357,7 +2670,11 @@ export default function DesktopStudioPage() {
 
       <input ref={inputRef} type="file" className="hidden"
         accept="video/*,image/*,.mp4,.webm,.mov,.mkv,.m4v,.avi,.png,.jpg,.jpeg,.webp,.avif,.gif,.bmp,.tif,.tiff"
-        onChange={(e) => { const f = e.target.files?.[0]; if (f) void loadFile(f); e.target.value = ''; }} />
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) void loadFile(f);
+          e.target.value = '';
+        }} />
     </div>
   );
 }
