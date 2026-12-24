@@ -42,11 +42,9 @@ export type EnergyReportRecord = {
 };
 
 export type BaselineEstimate = {
-  // What the same job would have cost with a naive H.264/HEVC pipeline
-  // (no selective restore, no bounded neural budget, no fused shaders).
   joules: number;
   wh: number;
-  bytes: number; // naive output size
+  bytes: number;
   note: string;
 };
 
@@ -56,7 +54,7 @@ export type SavingsDelta = {
   bytesSaved: number;
   percentSmaller: number;
   percentCheaper: number;
-  co2KgSaved: number; // using global grid average
+  co2KgSaved: number;
 };
 
 export type AggregatedReport = {
@@ -100,20 +98,15 @@ export type ReportOptions = {
   windowEnd?: number;
   format?: ReportFormat;
   includeBaseline?: boolean;
-  co2GridKgPerKwh?: number; // default: world avg ~0.475
+  co2GridKgPerKwh?: number;
 };
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
-// Naive H.264 baseline assumptions (no selective restore, no fused shaders,
-// no bounded neural budget, no aggressive AV1 compression).
-const NAIVE_H264_BYTES_PER_VIDEO_SECOND = 2_500_000; // ~20 Mbps
-const NAIVE_H264_JOULES_PER_VIDEO_SECOND = 18;       // CPU encode + network tx
-const NAIVE_NETWORK_JOULES_PER_GB = 0.07 * 3_600_000; // 0.07 Wh/GB → joules
-
-// Global grid average (IEA 2023). Override via ReportOptions.
+const NAIVE_H264_BYTES_PER_VIDEO_SECOND = 2_500_000;
+const NAIVE_H264_JOULES_PER_VIDEO_SECOND = 18;
+const NAIVE_NETWORK_JOULES_PER_GB = 0.07 * 3_600_000;
 const DEFAULT_GRID_KG_PER_KWH = 0.475;
-
 const REPORTS_DIR = path.join(process.cwd(), 'data', 'energy-reports');
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -153,8 +146,6 @@ function estimateBaseline(
   videoSeconds: number,
   codec: 'av1' | 'vp9'
 ): BaselineEstimate {
-  // Naive pipeline: H.264 @ ~20 Mbps, full-timeline brute-force upscale,
-  // no selective restore, no shader fusion, higher network tx cost.
   const naiveBytes = videoSeconds * NAIVE_H264_BYTES_PER_VIDEO_SECOND;
   const naiveEncodeJ = videoSeconds * NAIVE_H264_JOULES_PER_VIDEO_SECOND;
   const naiveNetworkJ = (naiveBytes / 1e9) * NAIVE_NETWORK_JOULES_PER_GB;
@@ -203,10 +194,6 @@ function computeDelta(
 // ── Core API ─────────────────────────────────────────────────────────────────
 
 export const energyReportService = {
-  /**
-   * Create a one-shot energy report for a completed job.
-   * Call this after the job finishes, passing the meter's stop() result.
-   */
   async reportJob(params: {
     jobId: string;
     userId?: string;
@@ -230,7 +217,8 @@ export const energyReportService = {
         bytesSaved: Math.max(0, inputBytes - outputBytes),
         joulesPerMinute: metric.joulesPerMinute,
         whPerGbSaved: metric.whPerGbSaved,
-        source: metric.source,
+        // FIX: Cast the generic DB string to the strict EnergySource union
+        source: metric.source as EnergySource, 
         durationMs: metric.durationMs,
       },
       baseline,
@@ -257,32 +245,27 @@ export const energyReportService = {
         bytesSaved: Math.max(0, inputBytes - outputBytes),
         joulesPerMinute: metric.joulesPerMinute,
         whPerGbSaved: metric.whPerGbSaved,
-        source: metric.source,
+        // FIX: Cast the generic DB string to the strict EnergySource union
+        source: metric.source as EnergySource, 
         durationMs: metric.durationMs,
       },
       baseline,
       delta,
     };
 
-    // Persist to job scope
     appendRecord('job', jobId, record);
 
-    // Also persist to user scope (if user is known)
     if (userId) {
       const userRecord = { ...record, scope: 'user' as const };
       appendRecord('user', userId, userRecord);
     }
 
-    // And to global scope
     const globalRecord = { ...record, scope: 'global' as const, scopeId: 'all' };
     appendRecord('global', 'all', globalRecord);
 
     return record;
   },
 
-  /**
-   * Aggregate reports for a given scope and time window.
-   */
   aggregate(opts: ReportOptions): AggregatedReport {
     const scope = opts.scope;
     const scopeId = opts.scopeId ?? (scope === 'global' ? 'all' : 'unknown');
@@ -400,9 +383,6 @@ export const energyReportService = {
     };
   },
 
-  /**
-   * Format an aggregated report for human consumption.
-   */
   formatHuman(report: AggregatedReport): string {
     if (report.jobCount === 0) {
       return `No energy data recorded for ${report.scope} "${report.scopeId}" in this window.`;
@@ -450,9 +430,6 @@ export const energyReportService = {
     return lines.join('\n');
   },
 
-  /**
-   * Format an aggregated report as CSV.
-   */
   formatCsv(report: AggregatedReport): string {
     const headers = [
       'scope', 'scopeId', 'windowStart', 'windowEnd', 'jobCount',
@@ -480,9 +457,6 @@ export const energyReportService = {
     return headers.join(',') + '\n' + row.join(',');
   },
 
-  /**
-   * Main entry point: generate a report in the requested format.
-   */
   generate(opts: ReportOptions): string {
     const report = this.aggregate(opts);
     const format = opts.format ?? 'human';
@@ -498,9 +472,6 @@ export const energyReportService = {
     }
   },
 
-  /**
-   * Quick summary for a single job (useful for API responses).
-   */
   summarizeJob(record: EnergyReportRecord): {
     joules: number;
     wh: number;
@@ -522,4 +493,4 @@ export const energyReportService = {
   },
 };
 
-export type { EnergyReportRecord, AggregatedReport, ReportOptions };
+// FIX: Removed the duplicate `export type { ... }` declaration that was causing TS2484

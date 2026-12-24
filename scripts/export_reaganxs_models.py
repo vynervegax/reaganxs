@@ -1,9 +1,3 @@
-#!/usr/bin/env python3
-"""
-Export BasicVSR++ and FBCNN to ONNX for ReaganXS.
-BasicVSR++ expects a 5D tensor: [batch, frames, channels, height, width]
-FBCNN expects a 4D tensor: [batch, channels, height, width]
-"""
 import torch
 import argparse
 import os

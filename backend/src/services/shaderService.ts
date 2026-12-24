@@ -1,3 +1,4 @@
+// backend/src/services/shaderService.ts
 import { encoderCapabilityService } from './encoderCapabilityService';
 import type { ShaderMethod } from '../core/policy';
 
@@ -14,12 +15,11 @@ export type ShaderOpts = {
   sharpen?: number; deband?: boolean; grain?: number;
 };
 
+// Mapped strictly to the new ShaderMethod union
 const PLACEBO_UPSCALER: Record<ShaderMethod, string> = {
-  'ewa-jinc': 'ewa_lanczos',
-  'ewa-robidoux': 'ewa_robidoux',
-  easu: 'ewa_lanczossharp',
-  fsr: 'ewa_lanczossharp',
-  rcas: 'ewa_lanczos',
+  'robidouxsharp': 'ewa_lanczossharp',
+  'robidoux': 'ewa_robidoux',
+  'fsr': 'ewa_lanczossharp',
 };
 
 const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
@@ -29,7 +29,6 @@ export const shaderService = {
     const c = await encoderCapabilityService.caps();
     return { libplacebo: c.filters.libplacebo, cas: c.filters.cas, zscale: c.filters.zscale };
   },
-
   async plan(method: ShaderMethod, opts: ShaderOpts): Promise<ShaderPlan> {
     const caps = await this.capabilities();
     const w = Math.max(2, Math.round(opts.width));
@@ -50,16 +49,14 @@ export const shaderService = {
       pb.push(`deband_grain=${Math.round(grain > 0 ? grain * 12 : 4)}`);
       parts.push(`libplacebo=${pb.join(':')}`);
 
-      if (method === 'easu' || method === 'fsr') {
-        notes.push('EASU has no FFmpeg equivalent; libplacebo ewa_lanczossharp is used server-side. The browser kernel is exact.');
-      }
-      if ((method === 'rcas' || method === 'fsr') && caps.cas && sharpen > 0) {
+      if (method === 'fsr' && caps.cas && sharpen > 0) {
         parts.push(`cas=${(sharpen * 0.9).toFixed(3)}`);
-        notes.push('RCAS requested; server-side uses FidelityFX CAS. Browser path runs true RCAS.');
+        notes.push('FSR requested; server-side uses libplacebo EWA + FidelityFX CAS. Browser path runs true EASU+RCAS.');
       }
+      
       return {
         method, vf: parts.join(','), engine: 'libplacebo',
-        exact: method === 'ewa-jinc' || method === 'ewa-robidoux',
+        exact: method === 'robidoux' || method === 'robidouxsharp',
         notes,
       };
     }
@@ -67,15 +64,15 @@ export const shaderService = {
     notes.push('FFmpeg built without libplacebo; separable resampler used instead of true EWA.');
     parts.push(`scale=${w}:${h}:flags=lanczos+accurate_rnd+full_chroma_int`);
     if (opts.deband !== false) parts.push('gradfun=1.2:8');
-    if (caps.cas && sharpen > 0 && (method === 'rcas' || method === 'fsr' || method === 'easu')) {
+    if (caps.cas && sharpen > 0 && method === 'fsr') {
       parts.push(`cas=${(sharpen * 0.8).toFixed(3)}`);
     } else if (sharpen > 0) {
       parts.push(`unsharp=5:5:${(sharpen * 1.1).toFixed(2)}:5:5:${(sharpen * 0.4).toFixed(2)}`);
     }
     if ((opts.grain ?? 0) > 0) parts.push(`noise=alls=${Math.round((opts.grain as number) * 14)}:allf=t`);
+
     return { method, vf: parts.join(','), engine: 'ffmpeg', exact: false, notes };
   },
-
   enhanceChain(opts: { maxWidth: number; strength: 'light' | 'normal' | 'strong' }): string {
     const s = opts.strength;
     const dn = s === 'light' ? '1.2:1.2:2.2:2.2' : s === 'strong' ? '1.6:1.6:3:3' : '1.3:1.3:2.5:2.5';
