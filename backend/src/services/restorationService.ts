@@ -1,3 +1,5 @@
+// backend/src/services/restorationService.ts
+
 import { spawn } from 'child_process';
 import fs from 'fs';
 import path from 'path';
@@ -15,6 +17,7 @@ const FRAME_TIMEOUT_MS = 3 * 60 * 1000;
 const EXTRACT_TIMEOUT_MS = 5 * 60 * 1000;
 
 export type RestorationModel = RestoreMethod;
+
 export interface RestorationPlan {
   shouldRestore: boolean;
   model: RestorationModel;
@@ -52,6 +55,7 @@ export type PartialFrameResult = {
   model: string;
 };
 
+// Map legacy names and frontend names to the canonical backend ShaderMethods
 const ALIASES: Record<string, RestoreMethod> = {
   'rgt-s': 'real-web-photo-rgt-s',
   'rgt-webphoto': 'real-web-photo-rgt-s',
@@ -59,11 +63,16 @@ const ALIASES: Record<string, RestoreMethod> = {
   'atd-webphoto': 'dat2',
   'atd-srx4': 'dat2',
   fsr: 'fsr',
-  jinc: 'ewa-jinc',
-  robidoux: 'ewa-robidoux',
   'fsr-easu-rcas': 'fsr',
-  'real-esrgan': 'ewa-robidoux',
-  cugan: 'fsr',
+  jinc: 'robidouxsharp',
+  'ewa-jinc': 'robidouxsharp',
+  robidoux: 'robidoux',
+  'ewa-robidoux': 'robidoux',
+  robidouxsharp: 'robidouxsharp',
+  'real-esrgan': 'robidouxsharp', // Legacy fallback
+  cugan: 'fsr',                   // Legacy fallback
+  'basicvsr++': 'basicvsr++',
+  'fbcnn': 'fbcnn',
 };
 
 function resolveMethod(m: string | undefined): RestoreMethod {
@@ -75,8 +84,8 @@ function resolveMethod(m: string | undefined): RestoreMethod {
 
 function shaderForContent(content: string): RestoreMethod {
   if (content === 'anime' || content === 'screen') return 'fsr';
-  if (content === 'noisy' || content === 'old') return 'ewa-robidoux';
-  return 'ewa-jinc';
+  if (content === 'noisy' || content === 'old') return 'robidoux';
+  return 'robidouxsharp'; // Default for live action
 }
 
 export function planRestoration(
@@ -159,8 +168,7 @@ async function videoInfo(file: string) {
 async function encodeChain(input: string, out: string, vf: string, priority: Priority): Promise<void> {
   const { probe: enc } = await encoderCapabilityService.pick(priority);
   const audio = await audioArgs(input);
-  const tmp = out.replace(/(\.\w+)?$/, '_enc.mp4');
-
+  const tmp = out.replace(/(.\w+)?$/, '_enc.mp4');
   const vArgs = enc.id === 'av1_nvenc'
     ? ['-c:v', 'av1_nvenc', '-preset', 'p5', '-rc', 'vbr', '-cq', String(hwCq(priority)), '-b:v', '0']
     : enc.id === 'av1_qsv'
@@ -171,11 +179,9 @@ async function encodeChain(input: string, out: string, vf: string, priority: Pri
           ? ['-c:v', 'libvpx-vp9', '-crf', '30', '-b:v', '0', '-cpu-used', '4', '-row-mt', '1']
           : ['-c:v', 'libsvtav1', '-preset', String(svtPreset(priority, 0)), '-crf', '28',
             '-svtav1-params', 'lp=4:tune=0', '-threads', '0'];
-
   const upload = enc.id === 'av1_vaapi' ? ['-vf', `${vf},format=nv12,hwupload`]
     : enc.id === 'av1_qsv' ? ['-vf', `${vf},format=nv12,hwupload=extra_hw_frames=24`]
       : ['-vf', vf];
-
   await run([
     ...enc.initArgs, '-i', input, ...upload,
     '-map', '0:v:0', '-map', '0:a:0?',
@@ -185,7 +191,6 @@ async function encodeChain(input: string, out: string, vf: string, priority: Pri
     ...(enc.id === 'libvpx-vp9' ? [] : ['-movflags', '+faststart']),
     '-sn', tmp,
   ], FULL_TIMEOUT_MS);
-
   if (sizeOf(tmp) === 0) throw new Error('Restore encode produced empty output');
   fs.renameSync(tmp, out);
 }
@@ -201,7 +206,6 @@ async function enhanceFramePng(src: string, dest: string, maxWidth: number): Pro
 
 export const restorationService = {
   planRestoration,
-
   weightPath(modelId: string): string {
     const id = resolveMethod(modelId);
     const base = (MODEL_FILES as Record<string, string>)[id]
@@ -210,7 +214,6 @@ export const restorationService = {
     const int8 = path.join(MODELS_DIR, base.replace(/\.onnx$/i, '.int8.onnx'));
     return fs.existsSync(int8) ? int8 : path.join(MODELS_DIR, base);
   },
-
   displayName(m: string): string {
     const id = resolveMethod(m);
     return (MODEL_DISPLAY as Record<string, string>)[id] || id;
@@ -229,7 +232,7 @@ export const restorationService = {
     const cap = opts.maxWidth ?? 1920;
 
     if (method === 'none' || isShaderMethod(method) || !isNeuralMethod(method)) {
-      const shader = isShaderMethod(method) ? method : 'ewa-robidoux';
+      const shader = isShaderMethod(method) ? method : 'robidouxsharp';
       const targetW = Math.min(cap, info.w || cap);
       const targetH = info.w
         ? Math.max(2, Math.round((info.h * targetW) / info.w / 2) * 2)
@@ -246,11 +249,11 @@ export const restorationService = {
     }
 
     // Neural: bounded frame budget, source fps, audio preserved.
-    const budget = opts.maxNeuralFrames ?? neuralFrameBudget(opts.tier ?? 'free', info.fps);
+    const budget = opts.maxNeuralFrames ?? neuralFrameBudget(opts.tier ?? 'free', info.fps, method);
     const target = info.frames > 0 ? info.frames : Math.round(info.fps * 10);
     if (target > budget) {
       notes.push(`Neural needs ${target} frames, budget is ${budget}. Shader path used instead.`);
-      const plan = await shaderService.plan('ewa-robidoux', {
+      const plan = await shaderService.plan('robidoux', {
         width: Math.min(cap, info.w || cap), height: info.h || 1080, sharpen: opts.sharpen ?? 0.35,
       });
       await encodeChain(inputPath, outPath, plan.vf, priority);
@@ -263,7 +266,7 @@ export const restorationService = {
     const weights = this.weightPath(method);
     if (!weights || !fs.existsSync(weights)) {
       notes.push(`Weight missing for ${method}. Shader path used instead.`);
-      const plan = await shaderService.plan('ewa-robidoux', {
+      const plan = await shaderService.plan('robidouxsharp', {
         width: Math.min(cap, info.w || cap), height: info.h || 1080,
       });
       await encodeChain(inputPath, outPath, plan.vf, priority);
@@ -297,37 +300,87 @@ export const restorationService = {
       const inName = session.inputNames[0];
       const outName = session.outputNames[0];
 
+      // --- HYBRID NEURAL LOOP: Single-frame vs Temporal Sliding Window ---
+      const isTemporal = method === 'basicvsr++';
+      const windowSize = isTemporal ? 7 : 1;
+      const halfWindow = Math.floor(windowSize / 2);
+      
+      const frameDataCache: Map<string, { data: Float32Array; w: number; h: number }> = new Map();
       let done = 0;
-      for (const name of frames) {
+
+      for (let i = 0; i < frames.length; i++) {
+        const name = frames[i];
         const src = path.join(fin, name);
         const dst = path.join(fout, name);
+
         try {
           const { data, info: meta } = await sharp(src).removeAlpha().raw().toBuffer({ resolveWithObject: true });
           const w = meta.width, h = meta.height, plane = w * h;
           const input = new Float32Array(3 * plane);
-          for (let i = 0; i < plane; i++) {
-            input[i] = data[i * 3] / 255;
-            input[plane + i] = data[i * 3 + 1] / 255;
-            input[2 * plane + i] = data[i * 3 + 2] / 255;
+          for (let j = 0; j < plane; j++) {
+            input[j] = data[j * 3] / 255;
+            input[plane + j] = data[j * 3 + 1] / 255;
+            input[2 * plane + j] = data[j * 3 + 2] / 255;
           }
-          const out = await session.run({ [inName]: new ort.Tensor('float32', input, [1, 3, h, w]) });
-          const t = out[outName];
-          const od = t.data as Float32Array;
-          const oh = Number(t.dims[2]), ow = Number(t.dims[3]), op = oh * ow;
-          const rgb = Buffer.alloc(op * 3);
-          for (let i = 0; i < op; i++) {
-            rgb[i * 3] = Math.min(255, Math.max(0, od[i] * 255));
-            rgb[i * 3 + 1] = Math.min(255, Math.max(0, od[op + i] * 255));
-            rgb[i * 3 + 2] = Math.min(255, Math.max(0, od[2 * op + i] * 255));
-          }
-          await sharp(rgb, { raw: { width: ow, height: oh, channels: 3 } }).png().toFile(dst);
-          done++;
+          frameDataCache.set(name, { data: input, w, h });
         } catch (e: any) {
-          notes.push(`Frame ${name} inference failed (${e?.message?.slice(0, 60)}); source kept.`);
+          notes.push(`Frame ${name} read failed (${e?.message?.slice(0, 60)}); source kept.`);
           fs.copyFileSync(src, dst);
           done++;
+          continue;
+        }
+
+        const windowStart = Math.max(0, i - halfWindow);
+        const windowEnd = Math.min(frames.length, i + halfWindow + 1);
+        
+        const windowFrames = [];
+        for (let wIdx = windowStart; wIdx < windowEnd; wIdx++) {
+          windowFrames.push(frames[wIdx]);
+        }
+        
+        while (windowFrames.length < windowSize) {
+          if (windowStart > 0) {
+            windowFrames.unshift(frames[windowStart - 1]);
+          } else {
+            windowFrames.push(frames[windowEnd - 1]);
+          }
+        }
+        
+        const firstFrame = frameDataCache.get(windowFrames[0])!;
+        const frameSize = firstFrame.data.length;
+        const outW = firstFrame.w;
+        const outH = firstFrame.h;
+        const windowTensor = new Float32Array(windowSize * frameSize);
+        
+        for (let wIdx = 0; wIdx < windowSize; wIdx++) {
+          const fData = frameDataCache.get(windowFrames[wIdx])!.data;
+          windowTensor.set(fData, wIdx * frameSize);
+        }
+        
+        const tensor = new ort.Tensor('float32', windowTensor, [1, windowSize, 3, outH, outW]);
+        const out = await session.run({ [inName]: tensor });
+        const t = out[outName];
+        const od = t.data as Float32Array;
+        
+        const targetIdxInWindow = windowFrames.indexOf(name);
+        const oh = Number(t.dims[2]), ow = Number(t.dims[3]), op = oh * ow;
+        const frameOffset = targetIdxInWindow * (3 * op);
+        const rgb = Buffer.alloc(op * 3);
+        for (let px = 0; px < op; px++) {
+          rgb[px * 3] = Math.min(255, Math.max(0, od[frameOffset + px] * 255));
+          rgb[px * 3 + 1] = Math.min(255, Math.max(0, od[frameOffset + op + px] * 255));
+          rgb[px * 3 + 2] = Math.min(255, Math.max(0, od[frameOffset + 2 * op + px] * 255));
+        }
+        
+        await sharp(rgb, { raw: { width: ow, height: oh, channels: 3 } }).png().toFile(dst);
+        done++;
+        
+        const safeToDeleteIdx = i - halfWindow;
+        if (safeToDeleteIdx >= 0) {
+          frameDataCache.delete(frames[safeToDeleteIdx]);
         }
       }
+
       await session.release();
 
       const audio = await audioArgs(inputPath);
@@ -336,7 +389,6 @@ export const restorationService = {
         ? ['-c:v', 'libvpx-vp9', '-crf', '26', '-b:v', '0', '-cpu-used', '3', '-row-mt', '1']
         : ['-c:v', 'libsvtav1', '-preset', String(svtPreset('quality', 0)), '-crf', '24',
           '-svtav1-params', 'lp=4:tune=0', '-threads', '0'];
-
       await run([
         '-framerate', String(info.fps),
         '-i', path.join(fout, 'f_%05d.png'),
@@ -377,8 +429,8 @@ export const restorationService = {
     const fout = path.join(workDir, 'out');
     fs.mkdirSync(fin, { recursive: true });
     fs.mkdirSync(fout, { recursive: true });
-
     const pattern = path.join(fin, 'frame_%03d.png');
+
     const args = (seek?: string) => [
       ...(seek ? ['-ss', seek] : []),
       '-i', compressedPath,
@@ -386,7 +438,6 @@ export const restorationService = {
       '-frames:v', String(frameCount), pattern,
     ];
     const read = () => fs.readdirSync(fin).filter((f) => f.endsWith('.png')).sort().map((f) => path.join(fin, f));
-
     try { await run(args('1'), EXTRACT_TIMEOUT_MS); } catch { /* short clip */ }
     let inputs = read();
     if (!inputs.length) { await run(args(), EXTRACT_TIMEOUT_MS); inputs = read(); }

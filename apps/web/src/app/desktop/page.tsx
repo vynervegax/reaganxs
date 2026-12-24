@@ -25,7 +25,7 @@ const HISTORY_KEY = 'rx_studio_history_v10';
 const PRESET_KEY = 'rx_studio_user_presets';
 const ADVISORY_BYTES = 2 * 1024 * 1024 * 1024;
 
-type NeuralId = 'esrgan' | 'cugan';
+type NeuralId = 'basicvsr++' | 'fbcnn';
 type EngineId = ShaderId | NeuralId;
 type Tier = 'demo' | 'free' | 'premium' | 'desktop';
 type Resolution = 'source' | 480 | 720 | 1080 | 1440 | 2160;
@@ -58,16 +58,20 @@ const ENGINES: readonly EngineSpec[] = [
     live: true, speed: 96, quality: 84, accent: '#a3e635',
   },
   {
-    id: 'esrgan', name: 'Real-ESRGAN', family: 'RRDB · 4× · neural slot',
-    note: 'Placeholder. Weights not shipped in this build.',
-    detail: 'Reserved neural slot. When weights land it runs on stills and the poster frame — never per video frame.',
-    live: false, speed: 34, quality: 93, accent: '#e879f9',
+    id: 'basicvsr++', 
+    name: 'BasicVSR++', 
+    family: 'Bidirectional · Temporal · Video',
+    note: 'Processes frame sequences to eliminate temporal flickering.',
+    detail: 'Uses bidirectional propagation to share information across frames. The ultimate choice for restoring compressed video without the shimmering artifacts of frame-by-frame upscalers.',
+    live: false, speed: 45, quality: 96, accent: '#e879f9',
   },
   {
-    id: 'cugan', name: 'Real-CUGAN', family: 'UNet · 2–4× · neural slot',
-    note: 'Placeholder. Weights not shipped in this build.',
-    detail: 'Reserved neural slot for anime and line-art. Denoise levels 1–3 will expose a conservative-to-aggressive range once weights land.',
-    live: false, speed: 58, quality: 88, accent: '#fbbf24',
+    id: 'fbcnn', 
+    name: 'FBCNN', 
+    family: 'Blind CNN · Deblocking · Artifact Removal',
+    note: 'Targets compression blocks and ringing from AV1/VP9.',
+    detail: 'Specifically trained to estimate and remove compression artifacts. Run this as a pre-pass to smooth out macroblocking before applying the shader chain.',
+    live: false, speed: 75, quality: 88, accent: '#fbbf24',
   },
 ];
 

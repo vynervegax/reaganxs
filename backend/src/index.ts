@@ -1,6 +1,7 @@
+// backend/src/index.ts
+
 import dotenv from 'dotenv';
 dotenv.config();
-
 import app from './server';
 import { connectDB } from './config/db';
 import { startCleanupJobs } from './utils/cleanup';
@@ -34,7 +35,7 @@ async function start() {
   // Ensure model weights exist on the volume (download from R2 only if missing)
   try {
     await modelService.ensureModels();
-    console.log('✅ Models ready');
+    console.log('✅ Models ready (including BasicVSR++ and FBCNN)');
   } catch (err) {
     console.warn('Model ensure failed (will fall back to FFmpeg enhance)', err);
   }

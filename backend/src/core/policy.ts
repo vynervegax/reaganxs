@@ -1,13 +1,15 @@
 /**
- * Portable decision core — no Node imports, no I/O.
- * Delete any stale src/core/policy.js: TypeScript must resolve this .ts file.
- */
-
+Portable decision core — no Node imports, no I/O.
+Delete any stale src/core/policy.js: TypeScript must resolve this .ts file.
+*/
 export type Priority = 'speed' | 'balanced' | 'quality';
 export type VideoCodecKind = 'av1' | 'vp9';
 export type EncoderId = 'av1_nvenc' | 'av1_qsv' | 'av1_vaapi' | 'libsvtav1' | 'libvpx-vp9';
-export type ShaderMethod = 'ewa-jinc' | 'ewa-robidoux' | 'easu' | 'rcas' | 'fsr';
-export type NeuralMethod = 'bhi' | 'real-web-photo-rgt-s' | 'dat2';
+
+// Aligned with Desktop Studio UI (page.tsx)
+export type ShaderMethod = 'robidouxsharp' | 'robidoux' | 'fsr';
+
+export type NeuralMethod = 'basicvsr++' | 'fbcnn' | 'bhi' | 'real-web-photo-rgt-s' | 'dat2';
 export type RestoreMethod = ShaderMethod | NeuralMethod | 'none';
 export type Precision = 'int8' | 'fp16' | 'fp32';
 export type ExecutionProvider = 'webnn' | 'webgpu' | 'wasm';
@@ -72,8 +74,11 @@ export function vmafFloor(tier: string): number {
   return 78;
 }
 
-export function neuralFrameBudget(tier: string, fps: number): number {
-  const seconds = tier === 'desktop' ? 30 : tier === 'premium' ? 15 : 6;
+export function neuralFrameBudget(tier: string, fps: number, method?: NeuralMethod): number {
+  const baseSeconds = tier === 'desktop' ? 30 : tier === 'premium' ? 15 : 6;
+  // BasicVSR++ holds multiple frames in VRAM; cut budget by 50% to prevent OOM.
+  const multiplier = method === 'basicvsr++' ? 0.5 : 1.0;
+  const seconds = baseSeconds * multiplier;
   return Math.max(1, Math.round(seconds * Math.max(1, fps)));
 }
 
@@ -82,7 +87,6 @@ export function vmafSubsample(tier: string): number {
 }
 
 export const ESTIMATED_WATTS_PER_CORE = 6;
-
 export function joulesPerCoreSecond(watts: number = ESTIMATED_WATTS_PER_CORE): number {
   return watts;
 }
@@ -104,15 +108,17 @@ export function isRoyaltyFreeAudio(codec: string): boolean {
 }
 
 export function isShaderMethod(m: string): m is ShaderMethod {
-  return m === 'ewa-jinc' || m === 'ewa-robidoux' || m === 'easu' || m === 'rcas' || m === 'fsr';
+  return m === 'robidouxsharp' || m === 'robidoux' || m === 'fsr';
 }
+
 export function isNeuralMethod(m: string): m is NeuralMethod {
-  return m === 'bhi' || m === 'real-web-photo-rgt-s' || m === 'dat2';
+  return m === 'basicvsr++' || m === 'fbcnn' || m === 'bhi' || m === 'real-web-photo-rgt-s' || m === 'dat2';
 }
 
 export function precisionFor(ep: ExecutionProvider): Precision {
   return ep === 'wasm' ? 'int8' : 'fp16';
 }
+
 export function modelFileName(base: string, precision: Precision): string {
   const stem = base.replace(/\.onnx$/i, '');
   if (precision === 'int8') return `${stem}.int8.onnx`;

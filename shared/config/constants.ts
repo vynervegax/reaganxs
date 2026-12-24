@@ -1,19 +1,13 @@
 // shared/config/constant.ts
 
 export const MODEL_FILES = {
-  'rgt-webphoto': '4xRealWebPhoto_v2_rtg_s.pth',
-  'atd-webphoto': '4xRealWebPhoto_v3_atd.safetensors',
-  'rgt-s': 'RGT_S_x4.pth',
-  'atd-srx4': '003_ATD_SRx4_finetune.pth',
-  '4x-bhi': '4xBHI_realplksr_dysample_real.safetensors',
+  'basicvsr++': 'basicvsr++.int8.onnx',
+  'fbcnn': 'fbcnn.int8.onnx',
 } as const;
 
 export const MODEL_DISPLAY = {
-  'rgt-webphoto': 'Real Web Photo RGT',
-  'atd-webphoto': 'Real Web Photo ATD',
-  'rgt-s': 'RGT-S x4',
-  'atd-srx4': 'ATD SRx4 Finetune',
-  '4x-bhi': '4x BHI RealPLKSR',
+  'basicvsr++': 'BasicVSR++ (Temporal)',
+  'fbcnn': 'FBCNN (Deblocking)',
   'compression-only': 'Compression only',
 } as const;
 

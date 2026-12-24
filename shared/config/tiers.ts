@@ -1,19 +1,19 @@
-//shared
+// shared/config/tiers.ts
 
 export type UserTier = 'demo' | 'free' | 'premium' | 'desktop';
 
 /**
  * Restoration methods.
- * Shaders are always allowed on non-web surfaces.
- * Neural slots (real-esrgan, cugan) are placeholders until weights ship.
+ * Shaders match the Desktop Studio UI (page.tsx).
+ * Neural slots use BasicVSR++ (temporal) and FBCNN (deblocking).
  */
 export type RestorationModel =
   | 'none'
-  | 'ewa-jinc'
-  | 'ewa-robidoux'
+  | 'robidouxsharp'
+  | 'robidoux'
   | 'fsr'
-  | 'real-esrgan'
-  | 'cugan';
+  | 'basicvsr++'
+  | 'fbcnn';
 
 export interface TierOffering {
   label: string;
@@ -29,7 +29,8 @@ export interface TierOffering {
   enforceSizeGate: true;
 }
 
-const SHADERS: RestorationModel[] = ['ewa-jinc', 'ewa-robidoux', 'fsr'];
+// Matches Desktop Studio UI Engine IDs
+const SHADERS: RestorationModel[] = ['robidouxsharp', 'robidoux', 'fsr'];
 
 export const PROGRESSIVE_OFFERINGS: Record<UserTier, TierOffering> = {
   demo: {
@@ -49,7 +50,7 @@ export const PROGRESSIVE_OFFERINGS: Record<UserTier, TierOffering> = {
     label: 'Free',
     codecs: ['av1', 'vp9'],
     models: [...SHADERS],
-    defaultModel: 'ewa-jinc',
+    defaultModel: 'fsr',
     vp9OnSlowOrWeak: true,
     maxWidth: 1280,
     expiryHours: 72,
@@ -61,8 +62,8 @@ export const PROGRESSIVE_OFFERINGS: Record<UserTier, TierOffering> = {
   premium: {
     label: 'Premium',
     codecs: ['av1', 'vp9'],
-    models: [...SHADERS, 'real-esrgan', 'cugan'],
-    defaultModel: 'ewa-jinc',
+    models: [...SHADERS, 'fbcnn', 'basicvsr++'],
+    defaultModel: 'fsr',
     vp9OnSlowOrWeak: true,
     maxWidth: 1920,
     expiryHours: 168,
@@ -74,8 +75,8 @@ export const PROGRESSIVE_OFFERINGS: Record<UserTier, TierOffering> = {
   desktop: {
     label: 'Desktop',
     codecs: ['av1', 'vp9'],
-    models: [...SHADERS, 'real-esrgan', 'cugan'],
-    defaultModel: 'ewa-jinc',
+    models: [...SHADERS, 'fbcnn', 'basicvsr++'],
+    defaultModel: 'fsr',
     vp9OnSlowOrWeak: true,
     maxWidth: 3840,
     expiryHours: 0,
@@ -102,7 +103,7 @@ export function modelAllowed(
 ): boolean {
   if (!model || model === 'none') return true;
   // Shaders are allowed for any non-demo tier
-  if (model === 'ewa-jinc' || model === 'ewa-robidoux' || model === 'fsr') {
+  if (model === 'robidouxsharp' || model === 'robidoux' || model === 'fsr') {
     return tier !== 'demo';
   }
   return PROGRESSIVE_OFFERINGS[tier].models.includes(model as RestorationModel);
